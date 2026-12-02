@@ -119,6 +119,8 @@ legend{font-size:14px;font-weight:700;padding:0;margin-bottom:10px}
 .chip input:checked+span{background:var(--ink);color:var(--bg);font-weight:700}
 .chip input:checked+span svg{display:block}
 .chip input:focus-visible+span{outline:3px solid var(--ink);outline-offset:2px}
+.newcat{min-height:42px;display:flex;align-items:center;gap:6px;padding:0 14px;border-radius:21px;border:1.5px dashed var(--ink);font-size:14px;font-weight:700;color:var(--ink)}
+.newcat svg{width:14px;height:14px;stroke-width:3}
 .amtf{display:flex;flex-direction:column;gap:2px}
 .amtf>span:first-child{font-size:14px;font-weight:700}
 .amtbox{display:flex;align-items:baseline;gap:2px;border-bottom:2.5px solid var(--ink);padding-bottom:4px}
@@ -235,7 +237,7 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
  main{max-width:1120px;padding-left:24px;padding-right:24px}
  #v-home .wrap{display:grid;grid-template-columns:400px minmax(0,1fr);gap:36px;align-items:start}
  #v-home .cats{display:grid;grid-template-columns:1fr 1fr;gap:28px}
- #v-bill .wrap,#v-hist .wrap,#v-more .wrap,#v-check .wrap,#v-subs .wrap{max-width:480px;margin:0 auto}
+ #v-bill .wrap,#v-hist .wrap,#v-more .wrap,#v-check .wrap,#v-subs .wrap,#v-cats .wrap{max-width:480px;margin:0 auto}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}#orbPulse{display:none}}
 </style>
@@ -322,6 +324,16 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
   <div id="subsList"></div>
   <button class="btn" id="subsAdd"><svg class="i"><use href="#i-plus"/></svg>Add subscription</button>
   <p class="note">One-off bills like electricity or a phone bill aren't added automatically. Add those yourself with <b>Add expense</b> and pick <b>Bills</b>.</p>
+ </div>
+</section>
+
+<!-- CATEGORIES -->
+<section id="v-cats" class="view" aria-label="Categories" hidden>
+ <div class="wrap stack">
+  <div style="display:flex;align-items:center;gap:12px"><button class="ib" id="catsBack" aria-label="Back to card"><svg class="i"><use href="#i-left"/></svg></button><div><h1>Categories</h1><div class="small mut">Built-in ones stay as they are. Your own can be renamed or archived.</div></div></div>
+  <div id="catsList"></div>
+  <button class="btn" id="catsAdd"><svg class="i"><use href="#i-plus"/></svg>Add category</button>
+  <p class="note" id="catsNote"></p>
  </div>
 </section>
 
@@ -434,6 +446,21 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
  </form>
 </dialog>
 
+<!-- Category sheet -->
+<dialog id="dlgCat" class="sheet" aria-labelledby="kTitle">
+ <form class="dlg" id="fKat" novalidate>
+  <div class="grab" aria-hidden="true"></div>
+  <div class="head"><h1 id="kTitle">New category</h1><button type="button" class="ib" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+  <label class="fld">Name<input id="kName" maxlength="30" autocomplete="off" placeholder="e.g. Rent, Money sent home, Gifts"></label>
+  <div class="stack" style="gap:8px"><span style="font-size:14px;font-weight:700" id="kGroupLbl">Is it a need or a want?</span><div class="seg" id="kGroup" role="group" aria-labelledby="kGroupLbl" style="grid-template-columns:1fr 1fr"><button type="button" data-g="needs">Needs</button><button type="button" data-g="wants">Wants</button></div></div>
+  <p class="note" id="kHint">You can set a monthly limit for it in Edit budget.</p>
+  <p class="err" id="kErr" role="alert"></p>
+  <button type="submit" class="btn" id="kSave">Add category</button>
+  <button type="button" class="btn out" id="kArchive" hidden>Archive</button>
+  <button type="button" class="link" id="kDelete" hidden style="justify-content:center"><svg class="i"><use href="#i-trash"/></svg>Delete this category</button>
+ </form>
+</dialog>
+
 <!-- Confirm -->
 <dialog id="dlgAsk" aria-labelledby="askT">
  <div class="dlg" style="gap:14px">
@@ -447,11 +474,11 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
 
 <script>
 "use strict";
-const APP_VERSION = "2.2.0";
+const APP_VERSION = "2.3.0";
 const BACKUP_REMIND_DAYS = 14;
 
 /* ---------- Categories (keys are stored in data; never change them) ---------- */
-const CATS = [
+const BUILTIN = [
   {k:"food",      n:"Food & groceries", s:"Food",      g:"needs"},
   {k:"transport", n:"Transport",        s:"Transport", g:"needs"},
   {k:"care",      n:"Personal care",    s:"Care",      g:"needs"},
@@ -461,7 +488,10 @@ const CATS = [
   {k:"fun",       n:"Fun & outdoors",   s:"Fun",       g:"wants"},
   {k:"misc",      n:"Misc.",            s:"Misc.",     g:"wants"}
 ];
-const CAT = Object.fromEntries(CATS.map(c => [c.k, c]));
+let CUSTOM = [], CATS = [], CAT = {};
+const MAX_CUSTOM = 8;
+function refreshCats(){ CATS = [...BUILTIN, ...CUSTOM]; CAT = Object.fromEntries(CATS.map(c => [c.k, c])); }
+refreshCats();
 const GROUPS = [{k:"needs", n:"Needs"}, {k:"wants", n:"Wants"}];
 const LEGACY_CAT = {"Food & groceries":"food","Eating out":"eatout","Transport":"transport","Personal care":"care","Fun & outdoors":"fun","Misc":"misc","Misc.":"misc"};
 
@@ -502,12 +532,13 @@ const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result);
 function openDB(){
   return new Promise((res, rej) => {
     if (!("indexedDB" in window)) return rej(new Error("no indexedDB"));
-    const r = indexedDB.open("mymoney", 2);
+    const r = indexedDB.open("mymoney", 3);
     r.onupgradeneeded = () => {
       const d = r.result;
       if (!d.objectStoreNames.contains("expenses")) d.createObjectStore("expenses", {keyPath:"id"});
       if (!d.objectStoreNames.contains("months"))   d.createObjectStore("months",   {keyPath:"month"});
       if (!d.objectStoreNames.contains("subs"))     d.createObjectStore("subs",     {keyPath:"id"});
+      if (!d.objectStoreNames.contains("cats"))     d.createObjectStore("cats",     {keyPath:"k"});
     };
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error("blocked"));
   });
@@ -561,7 +592,8 @@ function ask({title, msg, ok = "OK", html = false}){
 function storageError(e){ console.error(e); toast("That couldn't be saved. Your browser may be low on space or blocking storage. Nothing else changed."); }
 function chipsHTML(name, selected){
   return GROUPS.map(G => `<div class="cg"><div class="note">${G.n}</div><div class="chips">` +
-    CATS.filter(c => c.g === G.k).map(c => `<label class="chip"><input type="radio" name="${name}" value="${c.k}" ${c.k === selected ? "checked" : ""}><span>${icon("check")}${esc(c.n)}</span></label>`).join("") + `</div></div>`).join("");
+    CATS.filter(c => c.g === G.k && (!c.archived || c.k === selected)).map(c => `<label class="chip"><input type="radio" name="${name}" value="${c.k}" ${c.k === selected ? "checked" : ""}><span>${icon("check")}${esc(c.n)}</span></label>`).join("") +
+    (name === "ecat" ? `<button type="button" class="newcat" data-newcat="${G.k}">${icon("plus")}New category</button>` : "") + `</div></div>`).join("");
 }
 const checkedVal = name => { const r = document.querySelector(`input[name="${name}"]:checked`); return r ? r.value : null; };
 function cardHTML({label, amount, loaded, spent, valid}){
@@ -576,8 +608,8 @@ function cardHTML({label, amount, loaded, spent, valid}){
 function go(v){
   view = v;
   document.querySelectorAll(".view").forEach(s => s.hidden = s.id !== "v-" + v);
-  document.querySelectorAll(".moon").forEach(b => { const on = b.dataset.view === v || ((v === "check" || v === "subs") && b.dataset.view === "home"); if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
-  $("#orbTag").textContent = ({home: "Card", check: "Card", subs: "Card", bill: "Bill", hist: "History", more: "Backup"})[v] + " ›";
+  document.querySelectorAll(".moon").forEach(b => { const on = b.dataset.view === v || ((v === "check" || v === "subs" || v === "cats") && b.dataset.view === "home"); if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
+  $("#orbTag").textContent = ({home: "Card", check: "Card", subs: "Card", cats: "Card", bill: "Bill", hist: "History", more: "Backup"})[v] + " ›";
   setOrbit(false);
   document.body.className = "v-" + v + (v === "bill" ? " billbg" : "");
   applyTheme(); render(); window.scrollTo(0, 0);
@@ -589,6 +621,7 @@ function render(){
   if (view === "hist") renderHist();
   if (view === "more") renderMore();
   if (view === "subs") renderSubs();
+  if (view === "cats") renderCats();
 }
 
 /* ---------- Subscriptions (added automatically on their charge date) ---------- */
@@ -685,6 +718,64 @@ async function deleteSub(){
   S = S.filter(y => y.id !== x.id); $("#dlgSub").close(); render(); toast(`${x.name} deleted.`);
 }
 
+/* ---------- Custom categories ---------- */
+let editingCat = null, catGroup = "needs", catFromExpense = false;
+function setCatGroup(g){ catGroup = g; document.querySelectorAll("#kGroup button").forEach(b => b.setAttribute("aria-pressed", b.dataset.g === g)); }
+const catUses = k => E.filter(e => e.category === k).length;
+function openCat(c, group, fromExpense){
+  editingCat = c ? c.k : null; catFromExpense = !!fromExpense;
+  $("#kTitle").textContent = c ? "Edit category" : "New category";
+  $("#kName").value = c ? c.n : ""; $("#kErr").textContent = "";
+  setCatGroup(c ? c.g : (group || "needs"));
+  $("#kSave").textContent = c ? "Save changes" : "Add category";
+  $("#kArchive").hidden = !c; if (c) $("#kArchive").textContent = c.archived ? "Bring it back" : "Archive";
+  $("#kDelete").hidden = !c;
+  const used = c ? catUses(c.k) : 0;
+  $("#kHint").textContent = !c ? "You can set a monthly limit for it in Edit budget." : c.archived ? "Archived: it's hidden from Add expense, but past expenses keep it." : used ? `Used by ${plural(used, "expense")}. Archive hides it from Add expense and keeps your history.` : "Not used yet, so you can delete it.";
+  $("#dlgCat").showModal(); setTimeout(() => $("#kName").focus(), 60);
+}
+async function saveCat(ev){
+  ev.preventDefault();
+  const n = $("#kName").value.trim().replace(/\s+/g, " "), err = m => { $("#kErr").textContent = m; };
+  if (!n) return err("Give it a name, like Rent or Gifts.");
+  if (CATS.some(c => c.k !== editingCat && c.n.toLowerCase() === n.toLowerCase())) return err(`There's already a category called "${n}".`);
+  const old = editingCat ? CAT[editingCat] : null;
+  if (!old && CUSTOM.filter(c => !c.archived).length >= MAX_CUSTOM) return err(`You can have up to ${MAX_CUSTOM} of your own categories. Archive one you don't use to make room.`);
+  const rec = old ? {...old, n, s: n, g: catGroup} : {k: "c-" + uid().replace(/[^A-Za-z0-9]/g, "").slice(0, 10), n, s: n, g: catGroup, archived: false, custom: true, createdAt: Date.now()};
+  try { await write([{store: "cats", put: rec}]); } catch (e) { return storageError(e); }
+  CUSTOM = old ? CUSTOM.map(c => c.k === rec.k ? rec : c) : CUSTOM.concat(rec); refreshCats();
+  $("#dlgCat").close();
+  if (catFromExpense && $("#dlgExp").open){ $("#eCats").innerHTML = chipsHTML("ecat", rec.k); updateExpenseHints(); }
+  render(); toast(old ? `${n} saved.` : `${n} added to ${catGroup === "needs" ? "Needs" : "Wants"}.`);
+}
+async function archiveCat(){
+  const c = CAT[editingCat]; if (!c) return;
+  if (c.archived && CUSTOM.filter(x => !x.archived).length >= MAX_CUSTOM) { $("#kErr").textContent = `You already have ${MAX_CUSTOM} active categories. Archive another one first.`; return; }
+  const rec = {...c, archived: !c.archived};
+  try { await write([{store: "cats", put: rec}]); } catch (e) { return storageError(e); }
+  CUSTOM = CUSTOM.map(x => x.k === rec.k ? rec : x); refreshCats(); $("#dlgCat").close(); render();
+  toast(rec.archived ? `${c.n} archived. Past expenses keep it.` : `${c.n} is back.`);
+}
+async function deleteCat(){
+  const c = CAT[editingCat]; if (!c) return;
+  const used = catUses(c.k);
+  if (used){ $("#kErr").textContent = `${c.n} is used by ${plural(used, "expense")}, so it can't be deleted. Archive it instead.`; return; }
+  if (!(await ask({title: `Delete ${c.n}?`, msg: "It isn't used by any expenses. Any limit set for it is removed too.", ok: "Delete"}))) return;
+  const months = Object.values(M).filter(m => m.limits && c.k in m.limits).map(m => { const l = {...m.limits}; delete l[c.k]; return {...m, limits: l}; });
+  try { await write([{store: "cats", del: c.k}, ...months.map(m => ({store: "months", put: m}))]); } catch (e) { return storageError(e); }
+  months.forEach(m => M[m.month] = m); CUSTOM = CUSTOM.filter(x => x.k !== c.k); refreshCats();
+  $("#dlgCat").close(); render(); toast(`${c.n} deleted.`);
+}
+function renderCats(){
+  $("#catsList").innerHTML = GROUPS.map(G => `<div style="margin-bottom:18px"><div class="ghead"><h2>${G.n}</h2></div>` +
+    CATS.filter(c => c.g === G.k).map(c => c.custom
+      ? `<button class="crow" data-ck="${c.k}" style="grid-template-columns:minmax(0,1fr) auto"><span class="k" style="font-weight:700">${esc(c.n)}${c.archived ? ` <span class="pill">archived</span>` : ""}</span><span class="tag">${catUses(c.k) ? plural(catUses(c.k), "expense") : "unused"} ›</span></button>`
+      : `<div class="crow" style="grid-template-columns:minmax(0,1fr) auto"><span class="k">${esc(c.n)}</span><span class="tag mut">built-in</span></div>`).join("") + `</div>`).join("");
+  const active = CUSTOM.filter(c => !c.archived).length;
+  $("#catsNote").textContent = `${active} of ${MAX_CUSTOM} of your own categories in use. You can also add one straight from Add expense with "+ New category".`;
+  $("#catsAdd").disabled = active >= MAX_CUSTOM;
+}
+
 /* ---------- Orbit menu ---------- */
 let orbOpen = false;
 function setOrbit(open){
@@ -712,12 +803,13 @@ function renderHome(){
     const pm = addM(m, -1), pl = M[pm] ? stats(pm).left : 0;
     actions = `<div class="stack" style="gap:10px"><h2 style="font-size:24px;letter-spacing:-.4px">${isCur || m > curMonth() ? "New month, clean slate." : "No budget was set for this month."}</h2>
       <p style="font-size:15px;line-height:1.45">${M[pm] ? `${monthOnly(pm)} ${pm < curMonth() ? "ended" : "has"} <b>${fmtSigned(pl)} left</b>. ` : ""}Load your card for ${monthOnly(m)} to start tracking.${pl > 0 ? ` You can carry that ${fmt(pl)} over when you do.` : ""}</p></div>
-      <button class="btn" data-act="budget">Load ${monthOnly(m)}'s card</button>`;
+      <button class="btn" data-act="budget">Load ${monthOnly(m)}'s card</button>
+      <button class="btn out" data-act="add">${icon("plus")}Add expense</button>`;
   } else {
     const up = upcomingSubs(m), free = s.left - up.total, over = free < 0;
     $("#cardBox").innerHTML = cardHTML({label: over ? "Overspent by" : "Available", amount: over ? fmt(-free) : fmt(free), loaded: fmt(s.available), spent: fmt(s.spent), valid});
     actions = `<div class="row2"><button class="btn" data-act="add">${icon("plus")}Add expense</button><button class="btn out" data-act="check">Can I afford it?</button></div>
-      <div class="under"><button class="link" data-act="budget">Edit budget</button><button class="link" data-act="extra">Money received</button><button class="link" data-act="subs">Subscriptions</button></div>`;
+      <div class="under"><button class="link" data-act="budget">Edit budget</button><button class="link" data-act="extra">Money received</button><button class="link" data-act="subs">Subscriptions</button><button class="link" data-act="cats">Categories</button></div>`;
     if (up.total) actions += `<p class="note">${fmt(up.total)} is set aside for ${plural(up.items.length, "subscription charge")} still due this month, so it isn't counted as available.</p>`;
     const soon = S.filter(x => x.active && daysUntil(x.next) >= 0 && daysUntil(x.next) <= 3).sort((a, b) => a.next.localeCompare(b.next));
     if (soon.length) actions += `<div class="banner" style="justify-content:flex-start;gap:8px">${icon("warn")}<span>${soon.map(x => `<b>${esc(x.name)}</b> ${fmt(x.amount)} ${daysUntil(x.next) === 0 ? "today" : daysUntil(x.next) === 1 ? "tomorrow" : `in ${daysUntil(x.next)} days`}`).join(", ")}</span></div>`;
@@ -733,7 +825,7 @@ function renderHome(){
   for (const G of GROUPS){
     const gs = s.g[G.k];
     h += `<div style="margin-bottom:18px"><div class="ghead"><h2>${G.n}</h2><span>${gs.limit ? `${fmtSigned(gs.limit - gs.spent)} left of ${fmt(gs.limit)}` : `${fmt(gs.spent)} spent`}</span></div>`;
-    for (const c of CATS.filter(c => c.g === G.k)){
+    for (const c of CATS.filter(c => c.g === G.k && (!c.archived || s.by[c.k]))){
       const sp = s.by[c.k], lim = limitOf(m, c.k);
       if (lim && sp > lim) h += `<button class="crow over" data-act="cat" data-k="${c.k}" aria-label="${esc(c.n)}: over budget by ${fmt(sp - lim)}. Show on bill"><span class="k">${esc(c.n)}</span><span class="tag">over budget</span><span class="v">−${fmt(sp - lim)}</span></button>`;
       else if (lim) h += `<button class="crow" data-act="cat" data-k="${c.k}" aria-label="${esc(c.n)}: ${fmt(lim - sp)} left of ${fmt(lim)}. Show on bill"><span class="k">${esc(c.n)}</span><span class="trk" aria-hidden="true"><i style="width:${pct(sp, lim)}%"></i></span><span class="v">${fmt(lim - sp)}</span></button>`;
@@ -829,7 +921,8 @@ function openExpense(exp, prefill = {}){
   editingId = exp ? exp.id : null; fromChecker = !!prefill.fromChecker;
   $("#expTitle").textContent = exp ? "Edit expense" : "New expense";
   $("#eAmt").value = exp ? centsToInput(exp.amount) : (prefill.amount ? centsToInput(prefill.amount) : "");
-  const cat = exp ? exp.category : (prefill.category || lsGet("mm_lastCat") || "food");
+  let cat = exp ? exp.category : (prefill.category || lsGet("mm_lastCat") || "food");
+  if (!exp && (!CAT[cat] || CAT[cat].archived)) cat = "food";
   $("#eCats").innerHTML = chipsHTML("ecat", CAT[cat] ? cat : "food");
   $("#eNote").value = exp ? (exp.note || "") : "";
   $("#eDate").value = exp ? exp.date : today();
@@ -897,7 +990,7 @@ function openBudget(m){
   $("#bCarryTxt").innerHTML = txt + `<br><span class="note">${monthOnly(pm)}'s own record isn't changed.</span>`;
   budExtras = mr ? (mr.extras || []).map(x => ({...x, gone: false})) : [];
   renderBudExtras();
-  $("#bLimits").innerHTML = GROUPS.map(G => `<div class="gl">${G.n}</div>` + CATS.filter(c => c.g === G.k).map(c =>
+  $("#bLimits").innerHTML = GROUPS.map(G => `<div class="gl">${G.n}</div>` + CATS.filter(c => c.g === G.k && !c.archived).map(c =>
     `<label for="lim-${c.k}">${esc(c.n)}</label><input id="lim-${c.k}" data-k="${c.k}" inputmode="decimal" autocomplete="off" placeholder="0" value="${src && src.limits[c.k] ? centsToInput(src.limits[c.k]) : ""}">`).join("")).join("");
   $("#bErr").textContent = ""; updateBudSum();
   $("#dlgBud").showModal();
@@ -1003,13 +1096,13 @@ function renderHist(){
   const tr = (l, a, b, cls = "") => `<tr class="${cls}"><td>${l}</td><td>${plain(a)}</td><td>${plain(b)}</td><td>${diff(a, b)}</td></tr>`;
   let t = `<table><thead><tr><th></th><th>${monthShort(cmpState.a)}</th><th>${monthShort(cmpState.b)}</th><th>Change</th></tr></thead><tbody>`;
   t += tr("Loaded", A.available, B.available) + tr("Spent", A.spent, B.spent) + tr("Left", A.left, B.left);
-  for (const G of GROUPS){ t += tr(G.n, A.g[G.k].spent, B.g[G.k].spent, "sub"); for (const c of CATS.filter(c => c.g === G.k)) t += tr(esc(c.n), A.by[c.k], B.by[c.k]); }
+  for (const G of GROUPS){ t += tr(G.n, A.g[G.k].spent, B.g[G.k].spent, "sub"); for (const c of CATS.filter(c => c.g === G.k && (!c.archived || A.by[c.k] || B.by[c.k]))) t += tr(esc(c.n), A.by[c.k], B.by[c.k]); }
   t += `</tbody></table>` + ([cmpState.a, cmpState.b].includes(curMonth()) ? `<p class="note" style="margin-top:8px">${monthOnly(curMonth())} is still in progress. Tap a month above to open it.</p>` : "");
   $("#cmpOut").innerHTML = t;
 }
 
 /* ---------- Backup / restore ---------- */
-function backupData(){ return {format: "mymoney-backup", version: 1, app: "My Money", appVersion: APP_VERSION, exportedAt: new Date().toISOString(), currency: "AUD", counts: {expenses: E.length, months: Object.keys(M).length, subscriptions: S.length}, months: Object.values(M), expenses: E, subscriptions: S}; }
+function backupData(){ return {format: "mymoney-backup", version: 1, app: "My Money", appVersion: APP_VERSION, exportedAt: new Date().toISOString(), currency: "AUD", counts: {expenses: E.length, months: Object.keys(M).length, subscriptions: S.length}, months: Object.values(M), expenses: E, subscriptions: S, categories: CUSTOM.map(({k, n, g, archived, createdAt}) => ({k, n, g, archived: !!archived, createdAt}))}; }
 function downloadJSON(name, obj){
   const url = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 1)], {type: "application/json"})), a = document.createElement("a");
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
@@ -1021,23 +1114,23 @@ async function shareBackup(){
   try { await navigator.share({files: [f], title: "My Money backup"}); lsSet("mm_lastBackup", new Date().toISOString()); toast("Backup shared."); render(); }
   catch (e) { if (e.name !== "AbortError") toast("Sharing didn't work here. Use Download backup instead."); }
 }
-function checkExp(e){
+function checkExp(e, known = CAT){
   if (!e || typeof e !== "object") return "not an expense";
   if (typeof e.id !== "string" || !e.id) return "missing id";
   if (!Number.isInteger(e.amount) || e.amount <= 0) return "amount isn't valid";
-  if (!CAT[e.category]) return `unknown category "${e.category}"`;
+  if (!known[e.category]) return `unknown category "${e.category}"`;
   if (!validDate(e.date)) return "date isn't valid";
   if (e.note != null && typeof e.note !== "string") return "note isn't text";
   return null;
 }
-function checkMonth(m){
+function checkMonth(m, known = CAT){
   if (!m || typeof m !== "object" || typeof m.month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(m.month)) return "month isn't valid";
   if (!Number.isInteger(m.base) || m.base < 0) return "budget amount isn't valid";
   if (m.carryIn != null && (!Number.isInteger(m.carryIn) || m.carryIn < 0)) return "carried amount isn't valid";
   if (!Array.isArray(m.extras || [])) return "money received isn't a list";
   for (const x of (m.extras || [])) if (!x || typeof x.id !== "string" || !Number.isInteger(x.amount) || x.amount <= 0 || !validDate(x.date)) return "a money received entry isn't valid";
   if (!m.limits || typeof m.limits !== "object") return "category limits missing";
-  for (const [k, v] of Object.entries(m.limits)){ if (!CAT[k]) return `unknown category "${k}"`; if (!Number.isInteger(v) || v < 0) return "a category limit isn't valid"; }
+  for (const [k, v] of Object.entries(m.limits)){ if (!known[k]) return `unknown category "${k}"`; if (!Number.isInteger(v) || v < 0) return "a category limit isn't valid"; }
   return null;
 }
 const cleanExp = e => Object.assign({id: e.id, amount: e.amount, category: e.category, note: (e.note || "").slice(0, 500), date: e.date, createdAt: Number(e.createdAt) || Date.now(), updatedAt: Number(e.updatedAt) || Date.now()}, e.auto ? {auto: true, subId: String(e.subId || "")} : {});
@@ -1049,16 +1142,26 @@ function checkSub(x){
   if (!validDate(x.next)) return "next date isn't valid";
   return null;
 }
+function checkCat(c){
+  if (!c || typeof c !== "object" || typeof c.k !== "string" || !/^c-[A-Za-z0-9_-]{1,40}$/.test(c.k)) return "id isn't valid";
+  if (typeof c.n !== "string" || !c.n.trim() || c.n.length > 30) return "name isn't valid";
+  if (c.g !== "needs" && c.g !== "wants") return "group isn't Needs or Wants";
+  return null;
+}
+const cleanCat = c => ({k: c.k, n: c.n.trim(), s: c.n.trim(), g: c.g, archived: !!c.archived, custom: true, createdAt: Number(c.createdAt) || Date.now()});
 const cleanSub = x => ({id: x.id, name: x.name.trim().slice(0, 60), amount: x.amount, every: x.every, next: x.next, day: Number.isInteger(x.day) && x.day >= 1 && x.day <= 31 ? x.day : +x.next.slice(8, 10), active: x.active !== false, createdAt: Number(x.createdAt) || Date.now(), updatedAt: Number(x.updatedAt) || Date.now()});
-const cleanMonth = m => ({month: m.month, base: m.base, carryIn: m.carryIn || 0, carryFrom: m.carryIn ? (m.carryFrom || null) : null, extras: (m.extras || []).map(x => ({id: x.id, amount: x.amount, note: String(x.note || ""), date: x.date})), limits: Object.fromEntries(CATS.map(c => [c.k, m.limits[c.k] || 0])), createdAt: Number(m.createdAt) || Date.now(), updatedAt: Number(m.updatedAt) || Date.now()});
+const cleanMonth = (m, known = CAT) => ({month: m.month, base: m.base, carryIn: m.carryIn || 0, carryFrom: m.carryIn ? (m.carryFrom || null) : null, extras: (m.extras || []).map(x => ({id: x.id, amount: x.amount, note: String(x.note || ""), date: x.date})), limits: Object.fromEntries(Object.entries(m.limits).filter(([k]) => known[k]).map(([k, v]) => [k, v || 0])), createdAt: Number(m.createdAt) || Date.now(), updatedAt: Number(m.updatedAt) || Date.now()});
 function parseBackup(o){
   if (!o || typeof o !== "object") throw new Error("This doesn't look like a My Money backup.");
-  const problems = [], exps = [], months = [], subs = []; let legacy = false, exportedAt = null;
+  const problems = [], exps = [], months = [], subs = [], cats = []; let legacy = false, exportedAt = null, known = CAT;
   if (o.format === "mymoney-backup"){
     if (typeof o.version !== "number" || o.version > 1) throw new Error("This backup was made by a newer version of My Money. Update the app first.");
     if (!Array.isArray(o.expenses) || !Array.isArray(o.months)) throw new Error("This backup is missing its expenses or monthly budgets.");
-    o.expenses.forEach((e, i) => { const p = checkExp(e); if (p) problems.push(`expense ${i + 1}: ${p}`); else exps.push(cleanExp(e)); });
-    o.months.forEach((m, i) => { const p = checkMonth(m); if (p) problems.push(`month ${i + 1}: ${p}`); else months.push(cleanMonth(m)); });
+    if (o.categories != null && !Array.isArray(o.categories)) problems.push("categories aren't a list");
+    (o.categories || []).forEach((c, i) => { const p = checkCat(c); if (p) problems.push(`category ${i + 1}: ${p}`); else cats.push(cleanCat(c)); });
+    known = {...CAT, ...Object.fromEntries(cats.map(c => [c.k, c]))};
+    o.expenses.forEach((e, i) => { const p = checkExp(e, known); if (p) problems.push(`expense ${i + 1}: ${p}`); else exps.push(cleanExp(e)); });
+    o.months.forEach((m, i) => { const p = checkMonth(m, known); if (p) problems.push(`month ${i + 1}: ${p}`); else months.push(cleanMonth(m, known)); });
     exportedAt = o.exportedAt;
     if (o.subscriptions != null && !Array.isArray(o.subscriptions)) problems.push("subscriptions aren't a list");
     (o.subscriptions || []).forEach((x, i) => { const p = checkSub(x); if (p) problems.push(`subscription ${i + 1}: ${p}`); else subs.push(cleanSub(x)); });
@@ -1080,7 +1183,7 @@ function parseBackup(o){
   const seen = new Set(), uniq = exps.filter(e => !seen.has(e.id) && seen.add(e.id));
   const seenM = new Set(), uniqM = months.filter(m => !seenM.has(m.month) && seenM.add(m.month));
   const seenS = new Set(), uniqS = subs.filter(x => !seenS.has(x.id) && seenS.add(x.id));
-  return {expenses: uniq, months: uniqM, subs: uniqS, legacy, exportedAt};
+  return {expenses: uniq, months: uniqM, subs: uniqS, cats, legacy, exportedAt};
 }
 const sig = e => `${e.date}|${e.amount}|${e.category}|${(e.note || "").trim().toLowerCase()}`;
 function planMerge(data, skipLook = true){
@@ -1088,7 +1191,7 @@ function planMerge(data, skipLook = true){
   const sameId = data.expenses.filter(e => ids.has(e.id)), rest = data.expenses.filter(e => !ids.has(e.id));
   const look = rest.filter(e => sigs.has(sig(e))), add = skipLook ? rest.filter(e => !sigs.has(sig(e))) : rest;
   const sids = new Set(S.map(x => x.id));
-  return {sameId, look, add, newMonths: data.months.filter(m => !M[m.month]), keptMonths: data.months.filter(m => M[m.month]), newSubs: (data.subs || []).filter(x => !sids.has(x.id))};
+  return {sameId, look, add, newMonths: data.months.filter(m => !M[m.month]), keptMonths: data.months.filter(m => M[m.month]), newSubs: (data.subs || []).filter(x => !sids.has(x.id)), newCats: (data.cats || []).filter(c => !CAT[c.k])};
 }
 let impData = null, impName = "";
 async function onImportFile(ev){
@@ -1108,16 +1211,18 @@ function renderImport(){
   if (p.newMonths.length) h += `<br>${plural(p.newMonths.length, "monthly budget")} will be added.`;
   if (p.keptMonths.length) h += `<br>Months you already have keep their budgets.`;
   if (p.newSubs.length) h += `<br>${plural(p.newSubs.length, "subscription")} will be added.`;
+  if (p.newCats.length) h += `<br>${plural(p.newCats.length, "custom category", "custom categories")} will be added.`;
   h += `</div>`;
   if (p.look.length) h += `<label class="tick" style="font-size:14px"><input type="checkbox" id="impLook" ${lk && !lk.checked ? "" : "checked"}><span class="box" aria-hidden="true">${icon("check")}</span><span>Also skip ${plural(p.look.length, "expense")} that look${p.look.length === 1 ? "s" : ""} identical to one you have (same date, amount, category and note).</span></label>`;
   $("#impBody").innerHTML = h;
-  const n = p.add.length + p.newMonths.length + p.newSubs.length;
+  const n = p.add.length + p.newMonths.length + p.newSubs.length + p.newCats.length;
   $("#impMerge").disabled = !n; $("#impMerge").textContent = n ? `Add ${plural(n, "new item")}` : "Everything is already here";
   const l2 = $("#impLook"); if (l2) l2.onchange = renderImport;
 }
 async function doMerge(){
   const lk = $("#impLook"), p = planMerge(impData, lk ? lk.checked : true);
-  try { await write([...p.add.map(e => ({store: "expenses", put: e})), ...p.newMonths.map(m => ({store: "months", put: m})), ...p.newSubs.map(x => ({store: "subs", put: x}))]); } catch (e) { return storageError(e); }
+  try { await write([...p.newCats.map(c => ({store: "cats", put: c})), ...p.add.map(e => ({store: "expenses", put: e})), ...p.newMonths.map(m => ({store: "months", put: m})), ...p.newSubs.map(x => ({store: "subs", put: x}))]); } catch (e) { return storageError(e); }
+  CUSTOM = CUSTOM.concat(p.newCats); refreshCats();
   E = E.concat(p.add); p.newMonths.forEach(m => M[m.month] = m); S = S.concat(p.newSubs);
   await postDueSubs();
   $("#dlgImp").close(); impData = null; render();
@@ -1127,8 +1232,8 @@ async function doReplace(){
   const hasData = E.length || Object.keys(M).length || S.length;
   if (!(await ask({title: "Replace all your data?", msg: `Your ${plural(E.length, "expense")} and ${plural(Object.keys(M).length, "budget")} will be replaced with the ${plural(impData.expenses.length, "expense")} and ${plural(impData.months.length, "budget")} in this backup.${hasData ? " A safety copy of your current data downloads first." : ""}`, ok: "Replace"}))) return;
   if (hasData) downloadJSON(backupName("mymoney-before-restore"), backupData());
-  try { await write([{store: "expenses", clear: true}, {store: "months", clear: true}, {store: "subs", clear: true}, ...impData.expenses.map(e => ({store: "expenses", put: e})), ...impData.months.map(m => ({store: "months", put: m})), ...(impData.subs || []).map(x => ({store: "subs", put: x}))]); } catch (e) { return storageError(e); }
-  E = impData.expenses.slice(); M = Object.fromEntries(impData.months.map(m => [m.month, m])); S = (impData.subs || []).slice();
+  try { await write([{store: "expenses", clear: true}, {store: "months", clear: true}, {store: "subs", clear: true}, {store: "cats", clear: true}, ...(impData.cats || []).map(c => ({store: "cats", put: c})), ...impData.expenses.map(e => ({store: "expenses", put: e})), ...impData.months.map(m => ({store: "months", put: m})), ...(impData.subs || []).map(x => ({store: "subs", put: x}))]); } catch (e) { return storageError(e); }
+  E = impData.expenses.slice(); M = Object.fromEntries(impData.months.map(m => [m.month, m])); S = (impData.subs || []).slice(); CUSTOM = (impData.cats || []).slice(); refreshCats();
   await postDueSubs();
   $("#dlgImp").close(); impData = null; render(); toast("Your data was restored from the backup.");
 }
@@ -1194,6 +1299,7 @@ function bind(){
     else if (a === "check") go("check");
     else if (a === "backup") exportBackup();
     else if (a === "subs") go("subs");
+    else if (a === "cats") go("cats");
     else if (a === "cat"){ fState.month = viewMonth; fState.cat = t.dataset.k; go("bill"); }
   });
   $("#fMonth").onchange = e => { fState.month = e.target.value; renderBill(); };
@@ -1209,6 +1315,12 @@ function bind(){
   $("#xAmt").addEventListener("input", () => { const a = toCents($("#xAmt").value); $("#xSave").textContent = a > 0 ? `Add ${fmt(a)}` : "Add money"; });
   $("#checkBack").onclick = () => go("home");
   $("#subsBack").onclick = () => go("home");
+  $("#catsBack").onclick = () => go("home");
+  $("#catsAdd").onclick = () => openCat(null, "needs", false);
+  $("#catsList").addEventListener("click", e => { const b = e.target.closest("[data-ck]"); if (b) openCat(CAT[b.dataset.ck]); });
+  $("#eCats").addEventListener("click", e => { const b = e.target.closest("[data-newcat]"); if (b) openCat(null, b.dataset.newcat, true); });
+  $("#kGroup").addEventListener("click", e => { const b = e.target.closest("[data-g]"); if (b) setCatGroup(b.dataset.g); });
+  $("#fKat").onsubmit = saveCat; $("#kArchive").onclick = archiveCat; $("#kDelete").onclick = deleteCat;
   $("#subsAdd").onclick = () => openSub(null);
   $("#subsList").addEventListener("click", e => { const b = e.target.closest("[data-sid]"); if (b) openSub(S.find(x => x.id === b.dataset.sid)); });
   $("#sEvery").addEventListener("click", e => { const b = e.target.closest("[data-e]"); if (b) setEvery(b.dataset.e); });
@@ -1276,7 +1388,7 @@ async function init(){
     $("#homeCats").innerHTML = `<div class="empty"><b>Storage isn't available</b><span class="note">This browser is blocking storage, so My Money can't save anything. This often happens in private mode. Open the app in a normal browser window.</span></div>`;
     return;
   }
-  try { const [es, ms, ss] = await Promise.all([getAll("expenses"), getAll("months"), getAll("subs")]); E = es; M = Object.fromEntries(ms.map(m => [m.month, m])); S = ss; }
+  try { const [es, ms, ss, cs] = await Promise.all([getAll("expenses"), getAll("months"), getAll("subs"), getAll("cats")]); E = es; M = Object.fromEntries(ms.map(m => [m.month, m])); S = ss; CUSTOM = cs.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)); refreshCats(); }
   catch (e) { console.error(e); toast("Couldn't read your saved data. Please reload the app."); }
   await migrateLegacy();
   const posted = await postDueSubs();

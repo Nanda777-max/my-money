@@ -83,6 +83,7 @@ Backups from the very first single-page version of My Money can also be restored
 - **Edit budget / Load card**: set the money for the month and a limit per category. At the start of a new month the card shows "Not loaded yet"; loading it copies last month's limits and lets you tick **Carry forward** for last month's leftover. Past months are never changed.
 - **Subscriptions** (link on the card): set up things you pay for regularly, like Claude, Spotify or the gym, with the amount, how often (monthly, yearly, weekly) and the next charge date. On each charge date the app adds it to your bill automatically as a **Subscriptions** expense, marked ↻. Charges still due later in the month are set aside, so the card's "Available" is what you can really spend, and a reminder appears when one is due within 3 days. Deleting a subscription stops future charges but keeps past ones.
 - **Bills** (electricity, phone bill, rent) are a separate category and are never added automatically: add them with **Add expense** when they arrive.
+- **Your own categories**: in **Add expense**, tap **+ New category** under Needs or Wants (for example Rent, Money sent home, Gifts). It's created and selected in one go, and you can give it a monthly limit in **Edit budget**. The **Categories** link on the card lets you rename or archive them. Archived categories disappear from Add expense but past expenses keep them, and a category can only be deleted if no expense uses it. Up to 8 active custom categories.
 - **Money received** records extra money (a gift, a refund) for that month only.
 - **Can I afford it?** (button on the card): enter a price and category and get **Approved** or **Declined** with the numbers. Nothing is saved unless you tap **I bought it – add as expense**.
 - **Bill**: every expense printed as a receipt, grouped by day, with Needs/Wants subtotals and "Change left". Filter by month and category, sort, tap a line to edit or delete (deleting asks first and offers **Undo**). The share button sends the bill as text.
@@ -93,7 +94,7 @@ Backups from the very first single-page version of My Money can also be restored
 
 ## Updating the app later
 
-If you change any file, open `service-worker.js` and increase the version, for example `mymoney-v2.2.0` → `mymoney-v2.2.1`, then upload again. Phones pick up the new version the next time the app opens online, sometimes after one more reopen. Updating the app never touches your saved data.
+If you change any file, open `service-worker.js` and increase the version, for example `mymoney-v2.3.0` → `mymoney-v2.3.1`, then upload again. Phones pick up the new version the next time the app opens online, sometimes after one more reopen. Updating the app never touches your saved data.
 
 If you add a new file, add it to the `APP_FILES` list in `service-worker.js` too.
 
