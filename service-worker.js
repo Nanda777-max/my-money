@@ -1,6 +1,6 @@
 /* My Money service worker – keeps the app working offline.
    When you change any app file, bump CACHE_VERSION so phones pick up the new version. */
-const CACHE_VERSION = "mymoney-v2.1.1";
+const CACHE_VERSION = "mymoney-v2.2.0";
 const APP_FILES = [
   "./",
   "./index.html",

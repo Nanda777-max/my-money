@@ -235,7 +235,7 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
  main{max-width:1120px;padding-left:24px;padding-right:24px}
  #v-home .wrap{display:grid;grid-template-columns:400px minmax(0,1fr);gap:36px;align-items:start}
  #v-home .cats{display:grid;grid-template-columns:1fr 1fr;gap:28px}
- #v-bill .wrap,#v-hist .wrap,#v-more .wrap,#v-check .wrap{max-width:480px;margin:0 auto}
+ #v-bill .wrap,#v-hist .wrap,#v-more .wrap,#v-check .wrap,#v-subs .wrap{max-width:480px;margin:0 auto}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}#orbPulse{display:none}}
 </style>
@@ -311,6 +311,17 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
   <div id="histList"></div>
   <div class="cmphead"><h2>Compare</h2><div style="display:flex;gap:6px;align-items:center"><span class="sel"><select id="cmpA" aria-label="First month"></select><svg class="i"><use href="#i-down"/></svg></span><span class="small mut">vs</span><span class="sel"><select id="cmpB" aria-label="Second month"></select><svg class="i"><use href="#i-down"/></svg></span></div></div>
   <div id="cmpOut"></div>
+ </div>
+</section>
+
+<!-- SUBSCRIPTIONS -->
+<section id="v-subs" class="view" aria-label="Subscriptions" hidden>
+ <div class="wrap stack">
+  <div style="display:flex;align-items:center;gap:12px"><button class="ib" id="subsBack" aria-label="Back to card"><svg class="i"><use href="#i-left"/></svg></button><div><h1>Subscriptions</h1><div class="small mut">Added to your bill automatically on each charge date</div></div></div>
+  <div id="subsSum"></div>
+  <div id="subsList"></div>
+  <button class="btn" id="subsAdd"><svg class="i"><use href="#i-plus"/></svg>Add subscription</button>
+  <p class="note">One-off bills like electricity or a phone bill aren't added automatically. Add those yourself with <b>Add expense</b> and pick <b>Bills</b>.</p>
  </div>
 </section>
 
@@ -407,6 +418,22 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
  </div>
 </dialog>
 
+<!-- Subscription sheet -->
+<dialog id="dlgSub" class="sheet" aria-labelledby="subTitle">
+ <form class="dlg" id="fSub" novalidate>
+  <div class="grab" aria-hidden="true"></div>
+  <div class="head"><h1 id="subTitle">New subscription</h1><button type="button" class="ib" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+  <label class="fld">Name<input id="sName" maxlength="60" autocomplete="off" placeholder="e.g. Claude, Spotify, gym"></label>
+  <label class="amtf"><span>Amount each time</span><span class="amtbox"><b aria-hidden="true">$</b><input id="sAmt" inputmode="decimal" autocomplete="off" placeholder="0.00"></span></label>
+  <div class="stack" style="gap:8px"><span style="font-size:14px;font-weight:700" id="sEveryLbl">How often</span><div class="seg" id="sEvery" role="group" aria-labelledby="sEveryLbl"><button type="button" data-e="month">Monthly</button><button type="button" data-e="year">Yearly</button><button type="button" data-e="week">Weekly</button></div></div>
+  <label class="fld">Next charge date<input id="sNext" type="date"></label>
+  <p class="note" id="sHint"></p>
+  <p class="err" id="sErr" role="alert"></p>
+  <button type="submit" class="btn" id="sSave">Save subscription</button>
+  <button type="button" class="link" id="sDel" hidden style="justify-content:center"><svg class="i"><use href="#i-trash"/></svg>Delete this subscription</button>
+ </form>
+</dialog>
+
 <!-- Confirm -->
 <dialog id="dlgAsk" aria-labelledby="askT">
  <div class="dlg" style="gap:14px">
@@ -420,7 +447,7 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
 
 <script>
 "use strict";
-const APP_VERSION = "2.1.1";
+const APP_VERSION = "2.2.0";
 const BACKUP_REMIND_DAYS = 14;
 
 /* ---------- Categories (keys are stored in data; never change them) ---------- */
@@ -428,6 +455,8 @@ const CATS = [
   {k:"food",      n:"Food & groceries", s:"Food",      g:"needs"},
   {k:"transport", n:"Transport",        s:"Transport", g:"needs"},
   {k:"care",      n:"Personal care",    s:"Care",      g:"needs"},
+  {k:"bills",     n:"Bills",            s:"Bills",     g:"needs"},
+  {k:"subs",      n:"Subscriptions",    s:"Sub",       g:"needs"},
   {k:"eatout",    n:"Eating out",       s:"Eating out",g:"wants"},
   {k:"fun",       n:"Fun & outdoors",   s:"Fun",       g:"wants"},
   {k:"misc",      n:"Misc.",            s:"Misc.",     g:"wants"}
@@ -473,11 +502,12 @@ const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result);
 function openDB(){
   return new Promise((res, rej) => {
     if (!("indexedDB" in window)) return rej(new Error("no indexedDB"));
-    const r = indexedDB.open("mymoney", 1);
+    const r = indexedDB.open("mymoney", 2);
     r.onupgradeneeded = () => {
       const d = r.result;
       if (!d.objectStoreNames.contains("expenses")) d.createObjectStore("expenses", {keyPath:"id"});
       if (!d.objectStoreNames.contains("months"))   d.createObjectStore("months",   {keyPath:"month"});
+      if (!d.objectStoreNames.contains("subs"))     d.createObjectStore("subs",     {keyPath:"id"});
     };
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error("blocked"));
   });
@@ -492,7 +522,7 @@ function write(ops){
 }
 
 /* ---------- State ---------- */
-let E = [], M = {};
+let E = [], M = {}, S = [];
 let viewMonth = curMonth(), lastCur = curMonth(), view = "home";
 const fState = {month: curMonth(), cat: "all", newest: true};
 const cmpState = {a: null, b: null};
@@ -546,8 +576,8 @@ function cardHTML({label, amount, loaded, spent, valid}){
 function go(v){
   view = v;
   document.querySelectorAll(".view").forEach(s => s.hidden = s.id !== "v-" + v);
-  document.querySelectorAll(".moon").forEach(b => { const on = b.dataset.view === v || (v === "check" && b.dataset.view === "home"); if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
-  $("#orbTag").textContent = ({home: "Card", check: "Card", bill: "Bill", hist: "History", more: "Backup"})[v] + " ›";
+  document.querySelectorAll(".moon").forEach(b => { const on = b.dataset.view === v || ((v === "check" || v === "subs") && b.dataset.view === "home"); if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
+  $("#orbTag").textContent = ({home: "Card", check: "Card", subs: "Card", bill: "Bill", hist: "History", more: "Backup"})[v] + " ›";
   setOrbit(false);
   document.body.className = "v-" + v + (v === "bill" ? " billbg" : "");
   applyTheme(); render(); window.scrollTo(0, 0);
@@ -558,6 +588,101 @@ function render(){
   if (view === "check") renderCheck();
   if (view === "hist") renderHist();
   if (view === "more") renderMore();
+  if (view === "subs") renderSubs();
+}
+
+/* ---------- Subscriptions (added automatically on their charge date) ---------- */
+const EVERY = {month: "Monthly", year: "Yearly", week: "Weekly"};
+const dim = (y, m) => new Date(y, m, 0).getDate();  // m is 1-12
+function nextDate(d, every, day){
+  const [y, m, dd] = d.split("-").map(Number);
+  if (every === "week"){ const t = new Date(y, m - 1, dd + 7); return ymd(t); }
+  if (every === "year"){ const ny = y + 1; return `${ny}-${pad(m)}-${pad(Math.min(day, dim(ny, m)))}`; }
+  const nm = m === 12 ? 1 : m + 1, ny = m === 12 ? y + 1 : y;
+  return `${ny}-${pad(nm)}-${pad(Math.min(day, dim(ny, nm)))}`;
+}
+const perMonth = x => x.every === "year" ? Math.round(x.amount / 12) : x.every === "week" ? Math.round(x.amount * 52 / 12) : x.amount;
+// Post every charge that is due (date on or before today), then move each subscription to its next date.
+async function postDueSubs(){
+  const t = today(), ops = [], added = [], changed = [];
+  for (const sub of S){
+    if (!sub.active || sub.next > t) continue;
+    const upd = {...sub}; let guard = 0;
+    while (upd.next <= t && guard++ < 400){
+      const id = `sub-${sub.id}-${upd.next}`;
+      if (!E.some(e => e.id === id)){
+        const e = {id, amount: upd.amount, category: "subs", note: upd.name, date: upd.next, auto: true, subId: sub.id, createdAt: Date.now(), updatedAt: Date.now()};
+        ops.push({store: "expenses", put: e}); added.push(e);
+      }
+      upd.next = nextDate(upd.next, upd.every, upd.day);
+    }
+    upd.updatedAt = Date.now(); ops.push({store: "subs", put: upd}); changed.push(upd);
+  }
+  if (!ops.length) return 0;
+  try { await write(ops); } catch (e) { console.error(e); return 0; }
+  E = E.concat(added); S = S.map(x => changed.find(c => c.id === x.id) || x);
+  return added.length;
+}
+// Charges still to come later this month (already-posted ones are real expenses).
+function upcomingSubs(m){
+  if (m !== curMonth()) return {total: 0, items: []};
+  const end = lastDay(m), items = [];
+  for (const sub of S){
+    if (!sub.active) continue;
+    let d = sub.next, g = 0;
+    while (d <= end && g++ < 40){ if (d > today()) items.push({sub, date: d}); d = nextDate(d, sub.every, sub.day); }
+  }
+  return {total: items.reduce((a, x) => a + x.sub.amount, 0), items: items.sort((a, b) => a.date.localeCompare(b.date))};
+}
+const daysUntil = d => Math.round((dateObj(d) - dateObj(today())) / 864e5);
+
+/* ---------- Subscriptions screen ---------- */
+function renderSubs(){
+  const act = S.filter(x => x.active).sort((a, b) => a.next.localeCompare(b.next));
+  const pm = act.reduce((a, x) => a + perMonth(x), 0);
+  $("#subsSum").innerHTML = act.length ? `<div class="status"><span class="dot">${icon("bill")}</span><div><b>${fmt(pm)} a month</b><span class="note" style="font-size:14px">That's about ${fmt(pm * 12)} a year across ${plural(act.length, "subscription")}.</span></div></div>` : "";
+  $("#subsList").innerHTML = act.length ? `<div>` + act.map(x => {
+    const d = daysUntil(x.next), when = d === 0 ? "today" : d === 1 ? "tomorrow" : d < 7 ? `in ${d} days` : fmtDate(x.next);
+    return `<button class="hrow" data-sid="${esc(x.id)}" aria-label="Edit ${esc(x.name)}"><div class="t"><span style="font-size:16px;font-weight:700">${esc(x.name)}</span><b>${fmt(x.amount)}</b></div><div class="s" style="margin-top:4px"><span>${EVERY[x.every]}</span><span>Next charge <b>${when}</b></span></div></button>`;
+  }).join("") + `</div>` : `<div class="empty"><b>No subscriptions yet</b><span class="note">Add things you pay for regularly, like Claude, Spotify or the gym. They'll appear on your bill by themselves.</span></div>`;
+}
+let editingSub = null, subEvery = "month";
+function setEvery(e){ subEvery = e; document.querySelectorAll("#sEvery button").forEach(b => b.setAttribute("aria-pressed", b.dataset.e === e)); subHint(); }
+function subHint(){
+  const d = $("#sNext").value, amt = toCents($("#sAmt").value);
+  let h = "It's added to your bill as a Subscriptions expense on each charge date.";
+  if (validDate(d) && d <= today() && !editingSub) h = `Charges from ${fmtDate(d)} up to today will be added straight away.`;
+  if (amt > 0 && subEvery !== "month") h += ` That's about ${fmt(perMonth({amount: amt, every: subEvery}))} a month.`;
+  $("#sHint").textContent = h;
+}
+function openSub(x){
+  editingSub = x ? x.id : null;
+  $("#subTitle").textContent = x ? "Edit subscription" : "New subscription";
+  $("#sName").value = x ? x.name : ""; $("#sAmt").value = x ? centsToInput(x.amount) : "";
+  $("#sNext").value = x ? x.next : today(); $("#sErr").textContent = ""; $("#sDel").hidden = !x;
+  setEvery(x ? x.every : "month");
+  $("#dlgSub").showModal(); if (!x) setTimeout(() => $("#sName").focus(), 60);
+}
+async function saveSub(ev){
+  ev.preventDefault();
+  const name = $("#sName").value.trim(), amt = toCents($("#sAmt").value), next = $("#sNext").value;
+  const err = m => { $("#sErr").textContent = m; };
+  if (!name) return err("Give it a name, like Claude or Spotify.");
+  if (!(amt > 0)) return err("Enter an amount above $0.");
+  if (!validDate(next)) return err("Choose the next charge date.");
+  const old = editingSub ? S.find(x => x.id === editingSub) : null, now = Date.now();
+  const rec = {...(old || {id: uid(), active: true, createdAt: now}), name, amount: amt, every: subEvery, next, day: +next.slice(8, 10), updatedAt: now};
+  try { await write([{store: "subs", put: rec}]); } catch (e) { return storageError(e); }
+  S = old ? S.map(x => x.id === rec.id ? rec : x) : S.concat(rec);
+  const n = await postDueSubs();
+  $("#dlgSub").close(); requestPersist(); render();
+  toast(n ? `${name} saved. ${plural(n, "charge")} added to your bill.` : `${name} saved. Next charge ${fmtDate(S.find(x => x.id === rec.id).next)}.`);
+}
+async function deleteSub(){
+  const x = S.find(y => y.id === editingSub); if (!x) return;
+  if (!(await ask({title: `Delete ${x.name}?`, msg: "No more charges will be added. Charges already on your bill stay there.", ok: "Delete"}))) return;
+  try { await write([{store: "subs", del: x.id}]); } catch (e) { return storageError(e); }
+  S = S.filter(y => y.id !== x.id); $("#dlgSub").close(); render(); toast(`${x.name} deleted.`);
 }
 
 /* ---------- Orbit menu ---------- */
@@ -589,10 +714,13 @@ function renderHome(){
       <p style="font-size:15px;line-height:1.45">${M[pm] ? `${monthOnly(pm)} ${pm < curMonth() ? "ended" : "has"} <b>${fmtSigned(pl)} left</b>. ` : ""}Load your card for ${monthOnly(m)} to start tracking.${pl > 0 ? ` You can carry that ${fmt(pl)} over when you do.` : ""}</p></div>
       <button class="btn" data-act="budget">Load ${monthOnly(m)}'s card</button>`;
   } else {
-    const over = s.left < 0;
-    $("#cardBox").innerHTML = cardHTML({label: over ? "Overspent by" : "Available", amount: over ? fmt(-s.left) : fmt(s.left), loaded: fmt(s.available), spent: fmt(s.spent), valid});
+    const up = upcomingSubs(m), free = s.left - up.total, over = free < 0;
+    $("#cardBox").innerHTML = cardHTML({label: over ? "Overspent by" : "Available", amount: over ? fmt(-free) : fmt(free), loaded: fmt(s.available), spent: fmt(s.spent), valid});
     actions = `<div class="row2"><button class="btn" data-act="add">${icon("plus")}Add expense</button><button class="btn out" data-act="check">Can I afford it?</button></div>
-      <div class="under"><button class="link" data-act="budget">Edit budget</button><button class="link" data-act="extra">Money received</button></div>`;
+      <div class="under"><button class="link" data-act="budget">Edit budget</button><button class="link" data-act="extra">Money received</button><button class="link" data-act="subs">Subscriptions</button></div>`;
+    if (up.total) actions += `<p class="note">${fmt(up.total)} is set aside for ${plural(up.items.length, "subscription charge")} still due this month, so it isn't counted as available.</p>`;
+    const soon = S.filter(x => x.active && daysUntil(x.next) >= 0 && daysUntil(x.next) <= 3).sort((a, b) => a.next.localeCompare(b.next));
+    if (soon.length) actions += `<div class="banner" style="justify-content:flex-start;gap:8px">${icon("warn")}<span>${soon.map(x => `<b>${esc(x.name)}</b> ${fmt(x.amount)} ${daysUntil(x.next) === 0 ? "today" : daysUntil(x.next) === 1 ? "tomorrow" : `in ${daysUntil(x.next)} days`}`).join(", ")}</span></div>`;
     const parts = [];
     if (s.mr.carryIn > 0) parts.push(`${fmt(s.mr.carryIn)} carried from ${monthOnly(s.mr.carryFrom || addM(m, -1))}`);
     const xs = (s.mr.extras || []).reduce((a, x) => a + x.amount, 0);
@@ -660,7 +788,7 @@ function renderBill(){
       if (m === "all" && mm !== curMon){ h += `<div class="mhead">${monthLabel(mm)} <span style="float:right">${plain(monTot[mm])}</span></div>`; curMon = mm; }
       if (e.date !== curDay){ const many = list.filter(x => x.date === e.date).length > 1; h += `<div class="day"><span>${fmtDay(e.date)}</span><span>${many ? plain(dayTot[e.date]) : ""}</span></div>`; curDay = e.date; }
       const c = CAT[e.category];
-      h += `<button class="line" data-id="${esc(e.id)}" aria-label="Edit ${esc(c.n)} ${fmt(e.amount)}${e.note ? ", " + esc(e.note) : ""}"><span>${e.note ? esc(e.note) + ` <span class="g">${esc(c.s)}</span>` : esc(c.n)}</span><span>${plain(e.amount)}</span></button>`;
+      h += `<button class="line" data-id="${esc(e.id)}" aria-label="Edit ${esc(c.n)} ${fmt(e.amount)}${e.note ? ", " + esc(e.note) : ""}"><span>${e.note ? esc(e.note) + ` <span class="g">${esc(c.s)}${e.auto ? " ↻" : ""}</span>` : esc(c.n)}</span><span>${plain(e.amount)}</span></button>`;
     }
     h += `<div class="g" style="margin-top:4px;color:#666">Tap a line to edit it.</div>`;
   }
@@ -838,14 +966,14 @@ function renderCheck(){
   const out = $("#cResult"), raw = $("#cAmt").value.trim(), amt = toCents(raw), cat = checkedVal("ccat");
   if (!raw){ out.innerHTML = `<p class="note" style="text-align:center">Enter a price to check it. Nothing is saved unless you choose to.</p>`; return; }
   if (!(amt > 0)){ out.innerHTML = `<p class="err">Enter a price above $0, like 25 or 12.50.</p>`; return; }
-  const c = CAT[cat], lim = limitOf(m, cat), rem = lim - s.by[cat], after = rem - amt, total = s.left - amt;
+  const up = upcomingSubs(m).total, c = CAT[cat], lim = limitOf(m, cat), rem = lim - s.by[cat], after = rem - amt, total = s.left - up - amt;
   let ok, title, msg;
   if (!s.mr){ ok = false; title = "No card loaded"; msg = `Load ${monthOnly(m)}'s card first so there's something to check against.`; }
   else if (!lim){ ok = total >= 0; title = ok ? "Approved" : "Declined"; msg = ok ? `It fits your total money, but ${esc(c.n)} has no limit set, so the category can't be checked.` : `This would take you ${fmt(-total)} over your total money for ${monthOnly(m)}.`; }
   else if (after >= 0 && total >= 0){ ok = true; const tight = after < lim * .1; title = tight ? "Approved, just" : "Approved"; msg = tight ? `It fits, but you'd only have ${fmt(after)} left for ${esc(c.n)}.` : `It fits. You'd still have ${fmt(after)} for ${esc(c.n)} this month.`; }
   else if (after >= 0){ ok = false; title = "Declined"; msg = `It's within your ${esc(c.n)} limit, but you'd be ${fmt(-total)} over your total money.`; }
   else { ok = false; title = "Declined"; msg = (rem <= 0 ? `${esc(c.n)} is already used up for ${monthOnly(m)}.` : `This would put ${esc(c.n)} ${fmt(-after)} over budget.`) + (c.g === "wants" ? " Maybe next month, or find a free option." : " If you really need it, move money from a Wants limit."); }
-  const calc = s.mr ? `<div class="calc">${lim ? `<span>Left in ${esc(c.n)}</span><span>${plain(rem)}</span>` : ""}<span>This purchase</span><span>-${plain(amt)}</span>${lim ? `<span style="font-weight:700">Left after</span><span style="font-weight:700">${plain(after)}</span>` : ""}<span class="m">Total money left after</span><span class="m">${plain(total)}</span></div>` : "";
+  const calc = s.mr ? `<div class="calc">${lim ? `<span>Left in ${esc(c.n)}</span><span>${plain(rem)}</span>` : ""}<span>This purchase</span><span>-${plain(amt)}</span>${lim ? `<span style="font-weight:700">Left after</span><span style="font-weight:700">${plain(after)}</span>` : ""}<span class="m">Total money left after${up ? " (after subscriptions)" : ""}</span><span class="m">${plain(total)}</span></div>` : "";
   out.innerHTML = `<div class="verdict ${ok ? "yes" : "no"}" role="status"><div class="vh"><span class="dot">${icon(ok ? "check" : "x")}</span><span class="big">${title}</span></div><div style="font-size:14px;opacity:.85">${msg}</div>${calc}</div>
     ${s.mr ? `<button class="btn out" id="cAdd" style="margin-top:14px">${icon("plus")}I bought it – add as expense</button><p class="note" style="text-align:center;margin-top:6px">Nothing is saved until you tap this.</p>` : `<button class="btn" id="cLoad" style="margin-top:14px">Load ${monthOnly(m)}'s card</button>`}`;
   const a = $("#cAdd"); if (a) a.onclick = () => openExpense(null, {amount: amt, category: cat, fromChecker: true});
@@ -881,7 +1009,7 @@ function renderHist(){
 }
 
 /* ---------- Backup / restore ---------- */
-function backupData(){ return {format: "mymoney-backup", version: 1, app: "My Money", appVersion: APP_VERSION, exportedAt: new Date().toISOString(), currency: "AUD", counts: {expenses: E.length, months: Object.keys(M).length}, months: Object.values(M), expenses: E}; }
+function backupData(){ return {format: "mymoney-backup", version: 1, app: "My Money", appVersion: APP_VERSION, exportedAt: new Date().toISOString(), currency: "AUD", counts: {expenses: E.length, months: Object.keys(M).length, subscriptions: S.length}, months: Object.values(M), expenses: E, subscriptions: S}; }
 function downloadJSON(name, obj){
   const url = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 1)], {type: "application/json"})), a = document.createElement("a");
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
@@ -912,17 +1040,28 @@ function checkMonth(m){
   for (const [k, v] of Object.entries(m.limits)){ if (!CAT[k]) return `unknown category "${k}"`; if (!Number.isInteger(v) || v < 0) return "a category limit isn't valid"; }
   return null;
 }
-const cleanExp = e => ({id: e.id, amount: e.amount, category: e.category, note: (e.note || "").slice(0, 500), date: e.date, createdAt: Number(e.createdAt) || Date.now(), updatedAt: Number(e.updatedAt) || Date.now()});
+const cleanExp = e => Object.assign({id: e.id, amount: e.amount, category: e.category, note: (e.note || "").slice(0, 500), date: e.date, createdAt: Number(e.createdAt) || Date.now(), updatedAt: Number(e.updatedAt) || Date.now()}, e.auto ? {auto: true, subId: String(e.subId || "")} : {});
+function checkSub(x){
+  if (!x || typeof x !== "object" || typeof x.id !== "string" || !x.id) return "missing id";
+  if (typeof x.name !== "string" || !x.name.trim()) return "missing name";
+  if (!Number.isInteger(x.amount) || x.amount <= 0) return "amount isn't valid";
+  if (!EVERY[x.every]) return "repeat isn't valid";
+  if (!validDate(x.next)) return "next date isn't valid";
+  return null;
+}
+const cleanSub = x => ({id: x.id, name: x.name.trim().slice(0, 60), amount: x.amount, every: x.every, next: x.next, day: Number.isInteger(x.day) && x.day >= 1 && x.day <= 31 ? x.day : +x.next.slice(8, 10), active: x.active !== false, createdAt: Number(x.createdAt) || Date.now(), updatedAt: Number(x.updatedAt) || Date.now()});
 const cleanMonth = m => ({month: m.month, base: m.base, carryIn: m.carryIn || 0, carryFrom: m.carryIn ? (m.carryFrom || null) : null, extras: (m.extras || []).map(x => ({id: x.id, amount: x.amount, note: String(x.note || ""), date: x.date})), limits: Object.fromEntries(CATS.map(c => [c.k, m.limits[c.k] || 0])), createdAt: Number(m.createdAt) || Date.now(), updatedAt: Number(m.updatedAt) || Date.now()});
 function parseBackup(o){
   if (!o || typeof o !== "object") throw new Error("This doesn't look like a My Money backup.");
-  const problems = [], exps = [], months = []; let legacy = false, exportedAt = null;
+  const problems = [], exps = [], months = [], subs = []; let legacy = false, exportedAt = null;
   if (o.format === "mymoney-backup"){
     if (typeof o.version !== "number" || o.version > 1) throw new Error("This backup was made by a newer version of My Money. Update the app first.");
     if (!Array.isArray(o.expenses) || !Array.isArray(o.months)) throw new Error("This backup is missing its expenses or monthly budgets.");
     o.expenses.forEach((e, i) => { const p = checkExp(e); if (p) problems.push(`expense ${i + 1}: ${p}`); else exps.push(cleanExp(e)); });
     o.months.forEach((m, i) => { const p = checkMonth(m); if (p) problems.push(`month ${i + 1}: ${p}`); else months.push(cleanMonth(m)); });
     exportedAt = o.exportedAt;
+    if (o.subscriptions != null && !Array.isArray(o.subscriptions)) problems.push("subscriptions aren't a list");
+    (o.subscriptions || []).forEach((x, i) => { const p = checkSub(x); if (p) problems.push(`subscription ${i + 1}: ${p}`); else subs.push(cleanSub(x)); });
   } else if (Array.isArray(o.items)){
     legacy = true;
     o.items.forEach((it, i) => {
@@ -940,14 +1079,16 @@ function parseBackup(o){
   if (problems.length) throw new Error(`This backup has ${plural(problems.length, "problem")}, so nothing was imported. ${problems.slice(0, 3).join("; ")}${problems.length > 3 ? "; …" : ""}.`);
   const seen = new Set(), uniq = exps.filter(e => !seen.has(e.id) && seen.add(e.id));
   const seenM = new Set(), uniqM = months.filter(m => !seenM.has(m.month) && seenM.add(m.month));
-  return {expenses: uniq, months: uniqM, legacy, exportedAt};
+  const seenS = new Set(), uniqS = subs.filter(x => !seenS.has(x.id) && seenS.add(x.id));
+  return {expenses: uniq, months: uniqM, subs: uniqS, legacy, exportedAt};
 }
 const sig = e => `${e.date}|${e.amount}|${e.category}|${(e.note || "").trim().toLowerCase()}`;
 function planMerge(data, skipLook = true){
   const ids = new Set(E.map(e => e.id)), sigs = new Set(E.map(sig));
   const sameId = data.expenses.filter(e => ids.has(e.id)), rest = data.expenses.filter(e => !ids.has(e.id));
   const look = rest.filter(e => sigs.has(sig(e))), add = skipLook ? rest.filter(e => !sigs.has(sig(e))) : rest;
-  return {sameId, look, add, newMonths: data.months.filter(m => !M[m.month]), keptMonths: data.months.filter(m => M[m.month])};
+  const sids = new Set(S.map(x => x.id));
+  return {sameId, look, add, newMonths: data.months.filter(m => !M[m.month]), keptMonths: data.months.filter(m => M[m.month]), newSubs: (data.subs || []).filter(x => !sids.has(x.id))};
 }
 let impData = null, impName = "";
 async function onImportFile(ev){
@@ -960,32 +1101,35 @@ async function onImportFile(ev){
 }
 function renderImport(){
   const d = impData, lk = $("#impLook"), p = planMerge(d, lk ? lk.checked : true), dates = d.expenses.map(e => e.date).sort();
-  let h = `<div class="mono"><span class="full">${esc(impName)}</span>${d.exportedAt ? `<span>Made</span><span>${new Date(d.exportedAt).toLocaleString("en-AU", {day:"2-digit", month:"2-digit", year:"numeric", hour:"numeric", minute:"2-digit"})}</span>` : ""}<span>Expenses</span><span>${d.expenses.length}</span>${dates.length ? `<span>Covers</span><span>${fmtDM(dates[0])} – ${fmtDate(dates[dates.length - 1])}</span>` : ""}<span>Monthly budgets</span><span>${d.months.length}</span></div>`;
+  let h = `<div class="mono"><span class="full">${esc(impName)}</span>${d.exportedAt ? `<span>Made</span><span>${new Date(d.exportedAt).toLocaleString("en-AU", {day:"2-digit", month:"2-digit", year:"numeric", hour:"numeric", minute:"2-digit"})}</span>` : ""}<span>Expenses</span><span>${d.expenses.length}</span>${dates.length ? `<span>Covers</span><span>${fmtDM(dates[0])} – ${fmtDate(dates[dates.length - 1])}</span>` : ""}<span>Monthly budgets</span><span>${d.months.length}</span>${(d.subs || []).length ? `<span>Subscriptions</span><span>${d.subs.length}</span>` : ""}</div>`;
   if (d.legacy) h += `<p class="note">This backup is from the first version of My Money.</p>`;
   h += `<div style="font-size:15px;line-height:1.5"><b>If you add new items:</b><br>${plural(p.add.length, "new expense")} will be added.`;
   if (p.sameId.length) h += `<br>${p.sameId.length} ${p.sameId.length === 1 ? "is" : "are"} already here and get skipped, so nothing doubles.`;
   if (p.newMonths.length) h += `<br>${plural(p.newMonths.length, "monthly budget")} will be added.`;
   if (p.keptMonths.length) h += `<br>Months you already have keep their budgets.`;
+  if (p.newSubs.length) h += `<br>${plural(p.newSubs.length, "subscription")} will be added.`;
   h += `</div>`;
   if (p.look.length) h += `<label class="tick" style="font-size:14px"><input type="checkbox" id="impLook" ${lk && !lk.checked ? "" : "checked"}><span class="box" aria-hidden="true">${icon("check")}</span><span>Also skip ${plural(p.look.length, "expense")} that look${p.look.length === 1 ? "s" : ""} identical to one you have (same date, amount, category and note).</span></label>`;
   $("#impBody").innerHTML = h;
-  const n = p.add.length + p.newMonths.length;
+  const n = p.add.length + p.newMonths.length + p.newSubs.length;
   $("#impMerge").disabled = !n; $("#impMerge").textContent = n ? `Add ${plural(n, "new item")}` : "Everything is already here";
   const l2 = $("#impLook"); if (l2) l2.onchange = renderImport;
 }
 async function doMerge(){
   const lk = $("#impLook"), p = planMerge(impData, lk ? lk.checked : true);
-  try { await write([...p.add.map(e => ({store: "expenses", put: e})), ...p.newMonths.map(m => ({store: "months", put: m}))]); } catch (e) { return storageError(e); }
-  E = E.concat(p.add); p.newMonths.forEach(m => M[m.month] = m);
+  try { await write([...p.add.map(e => ({store: "expenses", put: e})), ...p.newMonths.map(m => ({store: "months", put: m})), ...p.newSubs.map(x => ({store: "subs", put: x}))]); } catch (e) { return storageError(e); }
+  E = E.concat(p.add); p.newMonths.forEach(m => M[m.month] = m); S = S.concat(p.newSubs);
+  await postDueSubs();
   $("#dlgImp").close(); impData = null; render();
   toast(`Restored ${plural(p.add.length, "expense")} and ${plural(p.newMonths.length, "budget")}.`);
 }
 async function doReplace(){
-  const hasData = E.length || Object.keys(M).length;
+  const hasData = E.length || Object.keys(M).length || S.length;
   if (!(await ask({title: "Replace all your data?", msg: `Your ${plural(E.length, "expense")} and ${plural(Object.keys(M).length, "budget")} will be replaced with the ${plural(impData.expenses.length, "expense")} and ${plural(impData.months.length, "budget")} in this backup.${hasData ? " A safety copy of your current data downloads first." : ""}`, ok: "Replace"}))) return;
   if (hasData) downloadJSON(backupName("mymoney-before-restore"), backupData());
-  try { await write([{store: "expenses", clear: true}, {store: "months", clear: true}, ...impData.expenses.map(e => ({store: "expenses", put: e})), ...impData.months.map(m => ({store: "months", put: m}))]); } catch (e) { return storageError(e); }
-  E = impData.expenses.slice(); M = Object.fromEntries(impData.months.map(m => [m.month, m]));
+  try { await write([{store: "expenses", clear: true}, {store: "months", clear: true}, {store: "subs", clear: true}, ...impData.expenses.map(e => ({store: "expenses", put: e})), ...impData.months.map(m => ({store: "months", put: m})), ...(impData.subs || []).map(x => ({store: "subs", put: x}))]); } catch (e) { return storageError(e); }
+  E = impData.expenses.slice(); M = Object.fromEntries(impData.months.map(m => [m.month, m])); S = (impData.subs || []).slice();
+  await postDueSubs();
   $("#dlgImp").close(); impData = null; render(); toast("Your data was restored from the backup.");
 }
 
@@ -1015,7 +1159,7 @@ async function requestPersist(){ try { if (navigator.storage && navigator.storag
 let installEvt = null;
 const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 async function renderMore(){
-  const age = backupAgeDays(), counts = `${plural(E.length, "expense")} and ${plural(Object.keys(M).length, "month")} ${E.length + Object.keys(M).length === 1 ? "is" : "are"} on this phone.`;
+  const age = backupAgeDays(), counts = `${plural(E.length, "expense")}, ${plural(Object.keys(M).length, "month")}${S.length ? ` and ${plural(S.length, "subscription")}` : ""} ${E.length + Object.keys(M).length === 1 ? "is" : "are"} on this phone.`;
   const st = $("#bkStatus");
   st.className = "status" + (age === null || age >= BACKUP_REMIND_DAYS ? " bad" : "");
   st.innerHTML = `<span class="dot">${icon(age === null || age >= BACKUP_REMIND_DAYS ? "warn" : "check")}</span><div><b>${age === null ? "No backup yet" : age === 0 ? "Backed up today" : `Backed up ${plural(age, "day")} ago`}</b><span class="note" style="font-size:14px;line-height:1.4">${age !== null ? fmtDate(ymd(new Date(lsGet("mm_lastBackup")))) + ". " : ""}${counts}</span></div>`;
@@ -1049,6 +1193,7 @@ function bind(){
     else if (a === "add") openExpense(null);
     else if (a === "check") go("check");
     else if (a === "backup") exportBackup();
+    else if (a === "subs") go("subs");
     else if (a === "cat"){ fState.month = viewMonth; fState.cat = t.dataset.k; go("bill"); }
   });
   $("#fMonth").onchange = e => { fState.month = e.target.value; renderBill(); };
@@ -1063,6 +1208,12 @@ function bind(){
   $("#fExtra").onsubmit = saveExtra;
   $("#xAmt").addEventListener("input", () => { const a = toCents($("#xAmt").value); $("#xSave").textContent = a > 0 ? `Add ${fmt(a)}` : "Add money"; });
   $("#checkBack").onclick = () => go("home");
+  $("#subsBack").onclick = () => go("home");
+  $("#subsAdd").onclick = () => openSub(null);
+  $("#subsList").addEventListener("click", e => { const b = e.target.closest("[data-sid]"); if (b) openSub(S.find(x => x.id === b.dataset.sid)); });
+  $("#sEvery").addEventListener("click", e => { const b = e.target.closest("[data-e]"); if (b) setEvery(b.dataset.e); });
+  $("#fSub").onsubmit = saveSub; $("#sDel").onclick = deleteSub;
+  $("#sNext").addEventListener("input", subHint); $("#sAmt").addEventListener("input", subHint);
   $("#cAmt").addEventListener("input", renderCheck); $("#cCats").addEventListener("change", renderCheck);
   $("#histList").addEventListener("click", e => { const b = e.target.closest("[data-m]"); if (b){ viewMonth = b.dataset.m; go("home"); } });
   $("#cmpA").onchange = e => { cmpState.a = e.target.value; renderHist(); };
@@ -1081,7 +1232,7 @@ function bind(){
     if (document.visibilityState !== "visible") return;
     const c = curMonth();
     if (c !== lastCur){ if (viewMonth === lastCur) viewMonth = c; if (fState.month === lastCur) fState.month = c; lastCur = c; }
-    render();
+    postDueSubs().then(n => { if (n) toast(`Added ${plural(n, "subscription charge")} to your bill.`); render(); });
   });
 }
 
@@ -1125,9 +1276,11 @@ async function init(){
     $("#homeCats").innerHTML = `<div class="empty"><b>Storage isn't available</b><span class="note">This browser is blocking storage, so My Money can't save anything. This often happens in private mode. Open the app in a normal browser window.</span></div>`;
     return;
   }
-  try { const [es, ms] = await Promise.all([getAll("expenses"), getAll("months")]); E = es; M = Object.fromEntries(ms.map(m => [m.month, m])); }
+  try { const [es, ms, ss] = await Promise.all([getAll("expenses"), getAll("months"), getAll("subs")]); E = es; M = Object.fromEntries(ms.map(m => [m.month, m])); S = ss; }
   catch (e) { console.error(e); toast("Couldn't read your saved data. Please reload the app."); }
   await migrateLegacy();
+  const posted = await postDueSubs();
+  if (posted) setTimeout(() => toast(`Added ${plural(posted, "subscription charge")} to your bill.`), 700);
   $("#orbTag").textContent = "Card ›"; document.querySelector(".moon[data-view=home]").setAttribute("aria-current", "page");
   render();
   if (E.length) requestPersist();
