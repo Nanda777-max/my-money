@@ -78,6 +78,10 @@ svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.2;stro
 /* banner */
 .banner{display:flex;gap:10px;align-items:center;justify-content:space-between;border:1.5px solid var(--ink);border-radius:14px;padding:10px 12px;font-size:14px}
 .banner .btn{width:auto;min-height:40px;padding:0 14px;font-size:14px;white-space:nowrap}
+.pend{background:var(--ink);color:var(--bg);border-radius:16px;padding:14px 16px;display:flex;flex-direction:column;gap:12px;font-size:15px;line-height:1.4}
+.pend .pb{min-height:46px;border-radius:23px;background:var(--bg);color:var(--ink);font-weight:700;font-size:15px}
+.pend .pb.out{background:transparent;color:var(--bg);border:1.5px solid var(--bg)}
+#pendBox:empty{display:none}
 .empty{border:1.5px dashed var(--ink);border-radius:14px;padding:18px;text-align:center}
 .empty b{display:block;font-size:15px}
 /* bill */
@@ -272,6 +276,7 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
     <div style="display:flex;gap:8px"><button class="ib" id="mPrev" aria-label="Previous month"><svg class="i"><use href="#i-left"/></svg></button><button class="ib" id="mNext" aria-label="Next month"><svg class="i"><use href="#i-right"/></svg></button></div>
    </div>
    <div id="backupBanner"></div>
+   <div id="pendBox" class="stack"></div>
    <div id="cardBox"></div>
    <div id="homeActions"></div>
   </div>
@@ -319,7 +324,7 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
 <!-- SUBSCRIPTIONS -->
 <section id="v-subs" class="view" aria-label="Subscriptions" hidden>
  <div class="wrap stack">
-  <div style="display:flex;align-items:center;gap:12px"><button class="ib" id="subsBack" aria-label="Back to card"><svg class="i"><use href="#i-left"/></svg></button><div><h1>Subscriptions</h1><div class="small mut">Added to your bill automatically on each charge date</div></div></div>
+  <div style="display:flex;align-items:center;gap:12px"><button class="ib" id="subsBack" aria-label="Back to card"><svg class="i"><use href="#i-left"/></svg></button><div><h1>Subscriptions</h1><div class="small mut">On each charge date, the card asks you before adding it</div></div></div>
   <div id="subsSum"></div>
   <div id="subsList"></div>
   <button class="btn" id="subsAdd"><svg class="i"><use href="#i-plus"/></svg>Add subscription</button>
@@ -341,6 +346,19 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
 <section id="v-more" class="view" aria-label="Backup and settings" hidden>
  <div class="wrap stack">
   <h1>Backup &amp; settings</h1>
+  <div class="stack" style="gap:10px">
+   <h2>Google Drive backup</h2>
+   <div class="status" id="gdStatus"></div>
+   <button class="btn" id="gdConnect"><svg class="i"><use href="#i-share"/></svg>Sign in with Google</button>
+   <button class="btn out" id="gdSync" hidden>Sync now</button>
+   <button class="link" id="gdOff" hidden style="justify-content:center">Stop syncing on this phone</button>
+   <details id="gdSetup"><summary>Set up Google sign-in (one time)<svg class="i"><use href="#i-right"/></svg></summary>
+    <p class="note" style="margin-bottom:8px">Google needs a free "client ID" that says this app may save to your Drive. The README has step-by-step instructions. Paste it here:</p>
+    <label class="fld">Client ID<input id="gdCid" autocomplete="off" placeholder="123456-abc.apps.googleusercontent.com"></label>
+    <button class="btn out" id="gdCidSave" style="margin-top:10px">Save client ID</button>
+   </details>
+  </div>
+  <h2 style="margin-top:6px">Backup file</h2>
   <div class="status" id="bkStatus"></div>
   <button class="btn" id="btnShare" hidden><svg class="i"><use href="#i-share"/></svg>Share backup</button>
   <button class="btn out" id="btnExport"><svg class="i"><use href="#i-backup"/></svg>Download backup</button>
@@ -474,7 +492,9 @@ dialog.sheet{margin:auto auto 0;width:100%;max-width:520px;border-radius:22px 22
 
 <script>
 "use strict";
-const APP_VERSION = "2.3.0";
+const APP_VERSION = "2.4.0";
+// Google sign-in for Drive backup. Paste your OAuth Web client ID between the quotes (see README), or paste it in the app under Backup.
+const GOOGLE_CLIENT_ID = "";
 const BACKUP_REMIND_DAYS = 14;
 
 /* ---------- Categories (keys are stored in data; never change them) ---------- */
@@ -540,7 +560,9 @@ function openDB(){
       if (!d.objectStoreNames.contains("subs"))     d.createObjectStore("subs",     {keyPath:"id"});
       if (!d.objectStoreNames.contains("cats"))     d.createObjectStore("cats",     {keyPath:"k"});
     };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error("blocked"));
+    r.onsuccess = () => { const d = r.result; d.onversionchange = () => d.close(); res(d); };
+    r.onerror = () => rej(r.error);
+    r.onblocked = () => toast("Close any other open My Money windows to finish updating.");
   });
 }
 const getAll = store => reqP(db.transaction(store).objectStore(store).getAll());
@@ -548,7 +570,7 @@ function write(ops){
   return new Promise((res, rej) => {
     const t = db.transaction([...new Set(ops.map(o => o.store))], "readwrite");
     for (const o of ops){ const s = t.objectStore(o.store); if (o.clear) s.clear(); else if (o.del !== undefined) s.delete(o.del); else s.put(o.put); }
-    t.oncomplete = () => res(); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error("aborted"));
+    t.oncomplete = () => { res(); scheduleSync(); }; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error("aborted"));
   });
 }
 
@@ -635,35 +657,46 @@ function nextDate(d, every, day){
   return `${ny}-${pad(nm)}-${pad(Math.min(day, dim(ny, nm)))}`;
 }
 const perMonth = x => x.every === "year" ? Math.round(x.amount / 12) : x.every === "week" ? Math.round(x.amount * 52 / 12) : x.amount;
-// Post every charge that is due (date on or before today), then move each subscription to its next date.
-async function postDueSubs(){
-  const t = today(), ops = [], added = [], changed = [];
+// Charges whose date has arrived but that you haven't added or skipped yet.
+function dueSubs(){
+  const t = today(), out = [];
   for (const sub of S){
-    if (!sub.active || sub.next > t) continue;
-    const upd = {...sub}; let guard = 0;
-    while (upd.next <= t && guard++ < 400){
+    if (!sub.active) continue;
+    let d = sub.next, g = 0;
+    while (d <= t && g++ < 60){ out.push({sub, date: d}); d = nextDate(d, sub.every, sub.day); }
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+// Add (or skip) the oldest waiting charge of one subscription, or every waiting charge with all = true.
+async function resolveSubs(subId, add, all = false){
+  const ops = [], added = [], changed = [], t = today();
+  for (const sub of S){
+    if (!sub.active || sub.next > t || (subId && sub.id !== subId)) continue;
+    const upd = {...sub}; let g = 0;
+    do {
       const id = `sub-${sub.id}-${upd.next}`;
-      if (!E.some(e => e.id === id)){
+      if (add && !E.some(e => e.id === id) && !added.some(e => e.id === id)){
         const e = {id, amount: upd.amount, category: "subs", note: upd.name, date: upd.next, auto: true, subId: sub.id, createdAt: Date.now(), updatedAt: Date.now()};
         ops.push({store: "expenses", put: e}); added.push(e);
       }
       upd.next = nextDate(upd.next, upd.every, upd.day);
-    }
+    } while (all && upd.next <= t && g++ < 60);
     upd.updatedAt = Date.now(); ops.push({store: "subs", put: upd}); changed.push(upd);
   }
-  if (!ops.length) return 0;
-  try { await write(ops); } catch (e) { console.error(e); return 0; }
+  if (!ops.length) return;
+  try { await write(ops); } catch (e) { return storageError(e); }
   E = E.concat(added); S = S.map(x => changed.find(c => c.id === x.id) || x);
-  return added.length;
+  render();
+  toast(add ? (added.length === 1 ? `${added[0].note} ${fmt(added[0].amount)} added to your bill.` : `${plural(added.length, "charge")} added to your bill.`) : "Skipped. Nothing was added.");
 }
-// Charges still to come later this month (already-posted ones are real expenses).
+// Subscription charges this month that aren't on the bill yet (waiting to be added, or still to come).
 function upcomingSubs(m){
   if (m !== curMonth()) return {total: 0, items: []};
   const end = lastDay(m), items = [];
   for (const sub of S){
     if (!sub.active) continue;
     let d = sub.next, g = 0;
-    while (d <= end && g++ < 40){ if (d > today()) items.push({sub, date: d}); d = nextDate(d, sub.every, sub.day); }
+    while (d <= end && g++ < 60){ if (d >= m + "-01") items.push({sub, date: d}); d = nextDate(d, sub.every, sub.day); }
   }
   return {total: items.reduce((a, x) => a + x.sub.amount, 0), items: items.sort((a, b) => a.date.localeCompare(b.date))};
 }
@@ -677,14 +710,14 @@ function renderSubs(){
   $("#subsList").innerHTML = act.length ? `<div>` + act.map(x => {
     const d = daysUntil(x.next), when = d === 0 ? "today" : d === 1 ? "tomorrow" : d < 7 ? `in ${d} days` : fmtDate(x.next);
     return `<button class="hrow" data-sid="${esc(x.id)}" aria-label="Edit ${esc(x.name)}"><div class="t"><span style="font-size:16px;font-weight:700">${esc(x.name)}</span><b>${fmt(x.amount)}</b></div><div class="s" style="margin-top:4px"><span>${EVERY[x.every]}</span><span>Next charge <b>${when}</b></span></div></button>`;
-  }).join("") + `</div>` : `<div class="empty"><b>No subscriptions yet</b><span class="note">Add things you pay for regularly, like Claude, Spotify or the gym. They'll appear on your bill by themselves.</span></div>`;
+  }).join("") + `</div>` : `<div class="empty"><b>No subscriptions yet</b><span class="note">Add things you pay for regularly, like Claude, Spotify or the gym. On each charge date, the card asks whether to add it to your bill.</span></div>`;
 }
 let editingSub = null, subEvery = "month";
 function setEvery(e){ subEvery = e; document.querySelectorAll("#sEvery button").forEach(b => b.setAttribute("aria-pressed", b.dataset.e === e)); subHint(); }
 function subHint(){
   const d = $("#sNext").value, amt = toCents($("#sAmt").value);
-  let h = "It's added to your bill as a Subscriptions expense on each charge date.";
-  if (validDate(d) && d <= today() && !editingSub) h = `Charges from ${fmtDate(d)} up to today will be added straight away.`;
+  let h = "On each charge date, the card asks you to add it to your bill or skip it.";
+  if (validDate(d) && d <= today() && !editingSub) h = `Charges from ${fmtDate(d)} up to today will be waiting on the card for you to add or skip.`;
   if (amt > 0 && subEvery !== "month") h += ` That's about ${fmt(perMonth({amount: amt, every: subEvery}))} a month.`;
   $("#sHint").textContent = h;
 }
@@ -707,9 +740,9 @@ async function saveSub(ev){
   const rec = {...(old || {id: uid(), active: true, createdAt: now}), name, amount: amt, every: subEvery, next, day: +next.slice(8, 10), updatedAt: now};
   try { await write([{store: "subs", put: rec}]); } catch (e) { return storageError(e); }
   S = old ? S.map(x => x.id === rec.id ? rec : x) : S.concat(rec);
-  const n = await postDueSubs();
+  const n = dueSubs().filter(d => d.sub.id === rec.id).length;
   $("#dlgSub").close(); requestPersist(); render();
-  toast(n ? `${name} saved. ${plural(n, "charge")} added to your bill.` : `${name} saved. Next charge ${fmtDate(S.find(x => x.id === rec.id).next)}.`);
+  toast(n ? `${name} saved. ${plural(n, "charge")} waiting on the card for you to add.` : `${name} saved. Next charge ${fmtDate(rec.next)}.`);
 }
 async function deleteSub(){
   const x = S.find(y => y.id === editingSub); if (!x) return;
@@ -810,9 +843,9 @@ function renderHome(){
     $("#cardBox").innerHTML = cardHTML({label: over ? "Overspent by" : "Available", amount: over ? fmt(-free) : fmt(free), loaded: fmt(s.available), spent: fmt(s.spent), valid});
     actions = `<div class="row2"><button class="btn" data-act="add">${icon("plus")}Add expense</button><button class="btn out" data-act="check">Can I afford it?</button></div>
       <div class="under"><button class="link" data-act="budget">Edit budget</button><button class="link" data-act="extra">Money received</button><button class="link" data-act="subs">Subscriptions</button><button class="link" data-act="cats">Categories</button></div>`;
-    if (up.total) actions += `<p class="note">${fmt(up.total)} is set aside for ${plural(up.items.length, "subscription charge")} still due this month, so it isn't counted as available.</p>`;
-    const soon = S.filter(x => x.active && daysUntil(x.next) >= 0 && daysUntil(x.next) <= 3).sort((a, b) => a.next.localeCompare(b.next));
-    if (soon.length) actions += `<div class="banner" style="justify-content:flex-start;gap:8px">${icon("warn")}<span>${soon.map(x => `<b>${esc(x.name)}</b> ${fmt(x.amount)} ${daysUntil(x.next) === 0 ? "today" : daysUntil(x.next) === 1 ? "tomorrow" : `in ${daysUntil(x.next)} days`}`).join(", ")}</span></div>`;
+    if (up.total) actions += `<p class="note">${fmt(up.total)} is set aside for ${plural(up.items.length, "subscription charge")} this month that ${up.items.length === 1 ? "isn't" : "aren't"} on your bill yet, so it isn't counted as available.</p>`;
+    const soon = S.filter(x => x.active && daysUntil(x.next) >= 1 && daysUntil(x.next) <= 3).sort((a, b) => a.next.localeCompare(b.next));
+    if (soon.length) actions += `<div class="banner" style="justify-content:flex-start;gap:8px">${icon("warn")}<span>${soon.map(x => `<b>${esc(x.name)}</b> ${fmt(x.amount)} ${daysUntil(x.next) === 1 ? "tomorrow" : `in ${daysUntil(x.next)} days`}`).join(", ")}</span></div>`;
     const parts = [];
     if (s.mr.carryIn > 0) parts.push(`${fmt(s.mr.carryIn)} carried from ${monthOnly(s.mr.carryFrom || addM(m, -1))}`);
     const xs = (s.mr.extras || []).reduce((a, x) => a + x.amount, 0);
@@ -820,6 +853,22 @@ function renderHome(){
     if (parts.length) actions += `<p class="note">Loaded includes your ${fmt(s.mr.base)} budget, ${parts.join(" and ")}.</p>`;
   }
   $("#homeActions").innerHTML = actions;
+  let top = "";
+  const due = dueSubs();
+  if (due.length){
+    const bySub = {}; due.forEach(d => (bySub[d.sub.id] = bySub[d.sub.id] || []).push(d));
+    top += Object.values(bySub).map(list => { const d = list[0];
+      return `<div class="pend" role="status"><p><b>${esc(d.sub.name)} ${fmt(d.sub.amount)}</b> ${d.date === today() ? "is due today" : `was due ${fmtDay(d.date)}`}${list.length > 1 ? ` <span class="small">(+${list.length - 1} more since)</span>` : ""}. Add it to your bill?</p>
+        <div class="row2"><button class="pb" data-pend-add="${esc(d.sub.id)}">Add</button><button class="pb out" data-pend-skip="${esc(d.sub.id)}">Skip</button></div></div>`; }).join("");
+    if (due.length > 1) top += `<button class="link" data-pend-all style="margin-top:-8px">Add all ${due.length} waiting charges</button>`;
+  }
+  const total = E.length + Object.keys(M).length + S.length, before = +(lsGet("mm_lastCount") || 0);
+  if (!total && before > 0) top = `<div class="pend" role="alert"><p><b>Your data isn't on this phone any more.</b> It had ${plural(before, "item")} before. ${driveLinked() ? "Your Google Drive copy can bring it back." : "If you have a backup file, restore it now."}</p>
+    <div class="row2">${driveLinked() ? `<button class="pb" data-act="drive-restore">Restore from Google Drive</button>` : `<button class="pb" data-act="goto-backup">Go to Backup</button>`}</div></div>` + top;
+  else if (driveLinked() && lsGet("mm_shrunk")) top = `<div class="pend" role="alert"><p><b>This phone has much less data than your Google Drive copy.</b> To be safe, it hasn't been uploaded over it.</p>
+    <div class="row2"><button class="pb" data-act="drive-restore">Get it back from Drive</button><button class="pb out" data-act="drive-keep">Keep this phone's</button></div></div>` + top;
+  else if (driveLinked() && lsGet("mm_dirty") && !tokenValid()) top += `<div class="banner"><span>Changes not saved to Google Drive yet.</span><button class="btn" data-act="drive-sync">Sync now</button></div>`;
+  $("#pendBox").innerHTML = top;
   // categories
   let h = `<div class="cats">`;
   for (const G of GROUPS){
@@ -1224,7 +1273,6 @@ async function doMerge(){
   try { await write([...p.newCats.map(c => ({store: "cats", put: c})), ...p.add.map(e => ({store: "expenses", put: e})), ...p.newMonths.map(m => ({store: "months", put: m})), ...p.newSubs.map(x => ({store: "subs", put: x}))]); } catch (e) { return storageError(e); }
   CUSTOM = CUSTOM.concat(p.newCats); refreshCats();
   E = E.concat(p.add); p.newMonths.forEach(m => M[m.month] = m); S = S.concat(p.newSubs);
-  await postDueSubs();
   $("#dlgImp").close(); impData = null; render();
   toast(`Restored ${plural(p.add.length, "expense")} and ${plural(p.newMonths.length, "budget")}.`);
 }
@@ -1234,7 +1282,6 @@ async function doReplace(){
   if (hasData) downloadJSON(backupName("mymoney-before-restore"), backupData());
   try { await write([{store: "expenses", clear: true}, {store: "months", clear: true}, {store: "subs", clear: true}, {store: "cats", clear: true}, ...(impData.cats || []).map(c => ({store: "cats", put: c})), ...impData.expenses.map(e => ({store: "expenses", put: e})), ...impData.months.map(m => ({store: "months", put: m})), ...(impData.subs || []).map(x => ({store: "subs", put: x}))]); } catch (e) { return storageError(e); }
   E = impData.expenses.slice(); M = Object.fromEntries(impData.months.map(m => [m.month, m])); S = (impData.subs || []).slice(); CUSTOM = (impData.cats || []).slice(); refreshCats();
-  await postDueSubs();
   $("#dlgImp").close(); impData = null; render(); toast("Your data was restored from the backup.");
 }
 
@@ -1249,6 +1296,149 @@ async function migrateLegacy(){
     lsSet("mm_migrated", new Date().toISOString());
     if (p.add.length || p.newMonths.length) setTimeout(() => toast(`Moved ${plural(p.add.length, "expense")} from the first version of the app.`), 600);
   } catch (e) { console.warn("Old data couldn't be moved automatically", e); }
+}
+
+/* ---------- Google Drive backup (your own Drive, hidden app folder) ---------- */
+const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
+const MAIN_FILE = "mymoney-backup.json";
+const clientId = () => GOOGLE_CLIENT_ID || lsGet("mm_gcid") || "";
+const driveLinked = () => lsGet("mm_drive") === "1";
+let gisReady = null, tokenClient = null, syncTimer = null, syncing = false;
+function tokenValid(){ const t = lsGet("mm_gtok"), x = +(lsGet("mm_gexp") || 0); return !!t && Date.now() < x - 60000; }
+function loadGIS(){
+  if (gisReady) return gisReady;
+  gisReady = new Promise((res, rej) => {
+    if (window.google && google.accounts && google.accounts.oauth2) return res();
+    const sc = document.createElement("script"); sc.src = "https://accounts.google.com/gsi/client"; sc.async = true;
+    sc.onload = () => res(); sc.onerror = () => { gisReady = null; rej(new Error("Couldn't reach Google. Check your internet connection.")); };
+    document.head.appendChild(sc);
+  });
+  return gisReady;
+}
+// Must be called from a tap (Google opens a small sign-in window).
+function askToken(consent){
+  return new Promise((res, rej) => {
+    if (!clientId()) return rej(new Error("Google sign-in isn't set up yet."));
+    if (!window.google || !google.accounts) return rej(new Error("Google sign-in is still loading. Try again in a moment."));
+    tokenClient = google.accounts.oauth2.initTokenClient({client_id: clientId(), scope: DRIVE_SCOPE,
+      callback: r => { if (r.error) return rej(new Error(r.error_description || r.error)); lsSet("mm_gtok", r.access_token); lsSet("mm_gexp", String(Date.now() + (+r.expires_in || 3600) * 1000)); res(r.access_token); },
+      error_callback: e => rej(new Error(e && e.type === "popup_closed" ? "Sign-in was closed before it finished." : "Google sign-in didn't work. Check that pop-ups are allowed."))});
+    tokenClient.requestAccessToken({prompt: consent ? "consent" : ""});
+  });
+}
+async function gfetch(url, opts = {}){
+  const r = await fetch(url, {...opts, headers: {...(opts.headers || {}), Authorization: "Bearer " + lsGet("mm_gtok")}});
+  if (r.status === 401){ lsSet("mm_gexp", "0"); throw new Error("expired"); }
+  if (!r.ok) throw new Error(`Google Drive said ${r.status}`);
+  return r;
+}
+async function driveList(q){
+  const r = await gfetch(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&pageSize=100&fields=files(id,name,modifiedTime)&q=${encodeURIComponent(q)}`);
+  return (await r.json()).files || [];
+}
+async function driveUpload(name, text, id){
+  if (id) return (await gfetch(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`, {method: "PATCH", headers: {"Content-Type": "application/json"}, body: text})).json();
+  const b = "mm" + Math.random().toString(36).slice(2);
+  const body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({name, parents: ["appDataFolder"]})}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${text}\r\n--${b}--`;
+  return (await gfetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", {method: "POST", headers: {"Content-Type": "multipart/related; boundary=" + b}, body})).json();
+}
+const driveDownload = async id => (await gfetch(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`)).json();
+const localEmpty = () => !E.length && !Object.keys(M).length && !S.length && !CUSTOM.length;
+function scheduleSync(){
+  lsSet("mm_lastCount", String(E.length + Object.keys(M).length + S.length));
+  if (!driveLinked()) return;
+  lsSet("mm_dirty", "1");
+  clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow({interactive: false}), 2500);
+}
+// Upload this phone's data. Never uploads an empty phone over a Drive copy.
+async function syncNow({interactive}){
+  if (!driveLinked() || syncing || !navigator.onLine) return renderDriveBits();
+  if (!tokenValid()){
+    if (!interactive) return renderDriveBits();
+    try { await loadGIS(); await askToken(false); } catch (e) { toast(e.message); return renderDriveBits(); }
+  }
+  if (localEmpty()) return renderDriveBits();
+  const n = E.length + Object.keys(M).length + S.length, was = +(lsGet("mm_syncCount") || 0);
+  if (was >= 5 && n < was / 2 && !lsGet("mm_allowShrink")){ lsSet("mm_shrunk", "1"); return renderDriveBits(); }
+  syncing = true; renderDriveBits();
+  try {
+    const text = JSON.stringify(backupData());
+    let id = lsGet("mm_gfile");
+    if (!id){ const f = await driveList(`name = '${MAIN_FILE}'`); id = f[0] && f[0].id; }
+    const up = await driveUpload(MAIN_FILE, text, id); if (up && up.id) lsSet("mm_gfile", up.id);
+    const day = today();
+    if (lsGet("mm_gdaily") !== day){
+      const name = `mymoney-daily-${day}.json`, ex = await driveList(`name = '${name}'`);
+      await driveUpload(name, text, ex[0] && ex[0].id);
+      const old = (await driveList("name contains 'mymoney-daily-'")).sort((a, b) => b.name.localeCompare(a.name)).slice(7);
+      for (const f of old) await gfetch(`https://www.googleapis.com/drive/v3/files/${f.id}`, {method: "DELETE"}).catch(() => {});
+      lsSet("mm_gdaily", day);
+    }
+    localStorage.removeItem("mm_dirty"); localStorage.removeItem("mm_shrunk"); localStorage.removeItem("mm_allowShrink");
+    lsSet("mm_syncCount", String(n));
+    const now = new Date().toISOString(); lsSet("mm_driveSync", now); lsSet("mm_lastBackup", now);
+    if (interactive) toast("Saved to your Google Drive.");
+  } catch (e) {
+    if (e.message === "expired" && interactive) { syncing = false; return syncNow({interactive: true}); }
+    if (e.message === "expired") lsSet("mm_gfile", lsGet("mm_gfile") || "");
+    else { console.warn(e); if (interactive) toast("Couldn't save to Google Drive. " + e.message); }
+  } finally { syncing = false; renderDriveBits(); }
+}
+// Sign in (from a tap), then restore or merge whatever Drive already has, then upload.
+async function connectDrive(){
+  if (!clientId()){ go("more"); $("#gdSetup").open = true; return toast("Add your Google client ID first."); }
+  try { await loadGIS(); await askToken(!driveLinked()); } catch (e) { return toast(e.message); }
+  lsSet("mm_drive", "1");
+  let cloud = null;
+  try {
+    const f = (await driveList(`name = '${MAIN_FILE}'`))[0];
+    if (f){ lsSet("mm_gfile", f.id); cloud = await driveDownload(f.id); }
+    else { const d = (await driveList("name contains 'mymoney-daily-'")).sort((a, b) => b.name.localeCompare(a.name))[0]; if (d) cloud = await driveDownload(d.id); }
+  } catch (e) { toast("Signed in, but couldn't read Google Drive. " + e.message); return renderDriveBits(); }
+  let data = null;
+  if (cloud){ try { data = parseBackup(cloud); } catch (e) { toast("The copy in Google Drive couldn't be read, so it wasn't used."); } }
+  const has = data && (data.expenses.length || data.months.length || (data.subs || []).length);
+  if (has && localEmpty()){
+    try {
+      await write([...(data.cats || []).map(c => ({store: "cats", put: c})), ...data.expenses.map(e => ({store: "expenses", put: e})), ...data.months.map(m => ({store: "months", put: m})), ...(data.subs || []).map(x => ({store: "subs", put: x}))]);
+    } catch (e) { return storageError(e); }
+    CUSTOM = (data.cats || []).slice(); refreshCats(); E = data.expenses.slice(); M = Object.fromEntries(data.months.map(m => [m.month, m])); S = (data.subs || []).slice();
+    localStorage.removeItem("mm_dirty"); localStorage.removeItem("mm_shrunk"); lsSet("mm_syncCount", String(E.length + Object.keys(M).length + S.length)); lsSet("mm_driveSync", new Date().toISOString());
+    toast(`Restored ${plural(E.length, "expense")} from your Google Drive.`); go("home"); return;
+  }
+  if (has){
+    const p = planMerge(data, false);
+    if (p.add.length || p.newMonths.length || p.newSubs.length || p.newCats.length){
+      impData = data; impName = "Your Google Drive copy"; renderImport(); $("#dlgImp").showModal();
+      $("#dlgImp").addEventListener("close", () => { localStorage.removeItem("mm_shrunk"); lsSet("mm_allowShrink", "1"); syncNow({interactive: true}); }, {once: true});
+      return renderDriveBits();
+    }
+  }
+  await syncNow({interactive: true});
+}
+function disconnectDrive(){
+  const t = lsGet("mm_gtok"); try { if (t && window.google && google.accounts) google.accounts.oauth2.revoke(t, () => {}); } catch {}
+  ["mm_drive", "mm_gtok", "mm_gexp", "mm_gfile", "mm_dirty", "mm_gdaily"].forEach(k => localStorage.removeItem(k));
+  renderDriveBits(); toast("Stopped syncing. Your copy in Google Drive is still there.");
+}
+function ago(iso){ const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; }
+function renderDriveBits(){
+  if (view === "home") renderHome();
+  const st = $("#gdStatus"); if (!st) return;
+  const cid = clientId(), linked = driveLinked(), last = lsGet("mm_driveSync"), dirty = lsGet("mm_dirty");
+  let title, note, ok = false;
+  if (!cid){ title = "Not set up yet"; note = "Add a Google client ID below (one time), then sign in."; }
+  else if (!linked){ title = "Not connected"; note = "Sign in once and every change is copied to a hidden My Money folder in your Google Drive. Only you can see it."; }
+  else if (syncing){ title = "Saving to Google Drive…"; note = ""; ok = true; }
+  else if (!navigator.onLine && dirty){ title = "Waiting for internet"; note = "Your changes are safe on this phone and will be saved to Drive when you're online."; }
+  else if (dirty){ title = "Changes not synced yet"; note = "Tap Sync now. Google asks you to confirm about once an hour."; }
+  else { ok = true; title = last ? `Synced ${ago(last)}` : "Connected"; note = "Every change is saved to your Google Drive, plus one copy a day for the last 7 days."; }
+  st.className = "status" + (ok ? "" : " bad");
+  st.innerHTML = `<span class="dot">${icon(ok ? "check" : "warn")}</span><div><b>${title}</b><span class="note" style="font-size:14px;line-height:1.4">${note}</span></div>`;
+  $("#gdConnect").hidden = linked; $("#gdConnect").disabled = !cid;
+  $("#gdSync").hidden = !linked; $("#gdOff").hidden = !linked;
+  $("#gdSetup").hidden = !!GOOGLE_CLIENT_ID; if (!cid) $("#gdSetup").open = true;
+  $("#gdCid").value = lsGet("mm_gcid") || "";
 }
 
 /* ---------- Settings ---------- */
@@ -1270,12 +1460,14 @@ async function renderMore(){
   st.innerHTML = `<span class="dot">${icon(age === null || age >= BACKUP_REMIND_DAYS ? "warn" : "check")}</span><div><b>${age === null ? "No backup yet" : age === 0 ? "Backed up today" : `Backed up ${plural(age, "day")} ago`}</b><span class="note" style="font-size:14px;line-height:1.4">${age !== null ? fmtDate(ymd(new Date(lsGet("mm_lastBackup")))) + ". " : ""}${counts}</span></div>`;
   try { $("#btnShare").hidden = !(navigator.canShare && navigator.canShare({files: [new File(["{}"], "t.json", {type: "application/json"})]})); } catch { $("#btnShare").hidden = true; }
   $("#btnExport").className = $("#btnShare").hidden ? "btn" : "btn out";
-  let s = "Everything is stored only on this phone, in this browser. Back up every couple of weeks to Drive, iCloud or your email.";
+  let s = driveLinked() ? "Your data is stored on this phone and copied to your Google Drive. You can still download a backup file any time." : "Everything is stored only on this phone, in this browser. Connect Google Drive above, or back up every couple of weeks.";
   try { if (navigator.storage && navigator.storage.persisted && await navigator.storage.persisted()) s += " This browser has agreed not to clear your data automatically."; } catch {}
   $("#storageInfo").textContent = s;
   $("#installState").textContent = isStandalone() ? "You're using the installed app." : "Add My Money to your home screen so it opens like an app and works offline.";
   $("#btnInstall").hidden = !installEvt || isStandalone();
   $("#ver").textContent = APP_VERSION;
+  renderDriveBits();
+  if (clientId() && navigator.onLine) loadGIS().catch(() => {});
 }
 
 /* ---------- Events ---------- */
@@ -1291,6 +1483,8 @@ function bind(){
   $("#mPrev").onclick = () => { viewMonth = addM(viewMonth, -1); renderHome(); };
   $("#mNext").onclick = () => { viewMonth = addM(viewMonth, 1); renderHome(); };
   $("#v-home").addEventListener("click", e => {
+    const p = e.target.closest("[data-pend-add],[data-pend-skip],[data-pend-all]");
+    if (p){ if (p.dataset.pendAdd) resolveSubs(p.dataset.pendAdd, true); else if (p.dataset.pendSkip) resolveSubs(p.dataset.pendSkip, false); else resolveSubs(null, true, true); return; }
     const t = e.target.closest("[data-act]"); if (!t) return;
     const a = t.dataset.act;
     if (a === "budget") openBudget(viewMonth);
@@ -1299,6 +1493,10 @@ function bind(){
     else if (a === "check") go("check");
     else if (a === "backup") exportBackup();
     else if (a === "subs") go("subs");
+    else if (a === "drive-sync") syncNow({interactive: true});
+    else if (a === "drive-restore") connectDrive();
+    else if (a === "drive-keep") ask({title: "Replace the Drive copy?", msg: "Your Google Drive copy will be replaced with what's on this phone now. The daily copies from the last 7 days stay in Drive.", ok: "Replace"}).then(y => { if (y){ lsSet("mm_allowShrink", "1"); localStorage.removeItem("mm_shrunk"); syncNow({interactive: true}); } });
+    else if (a === "goto-backup") go("more");
     else if (a === "cats") go("cats");
     else if (a === "cat"){ fState.month = viewMonth; fState.cat = t.dataset.k; go("bill"); }
   });
@@ -1330,6 +1528,11 @@ function bind(){
   $("#histList").addEventListener("click", e => { const b = e.target.closest("[data-m]"); if (b){ viewMonth = b.dataset.m; go("home"); } });
   $("#cmpA").onchange = e => { cmpState.a = e.target.value; renderHist(); };
   $("#cmpB").onchange = e => { cmpState.b = e.target.value; renderHist(); };
+  $("#gdConnect").onclick = connectDrive;
+  $("#gdSync").onclick = () => syncNow({interactive: true});
+  $("#gdOff").onclick = async () => { if (await ask({title: "Stop syncing?", msg: "This phone stops saving to Google Drive. The copy already in your Drive stays there.", ok: "Stop syncing"})) disconnectDrive(); };
+  $("#gdCidSave").onclick = () => { const v = $("#gdCid").value.trim(); if (v && !/\.apps\.googleusercontent\.com$/.test(v)) return toast("That doesn't look like a Google client ID. It ends in .apps.googleusercontent.com"); lsSet("mm_gcid", v); renderDriveBits(); toast(v ? "Client ID saved. Now tap Sign in with Google." : "Client ID removed."); };
+  window.addEventListener("online", () => { if (driveLinked() && lsGet("mm_dirty")) syncNow({interactive: false}); });
   $("#btnExport").onclick = exportBackup; $("#btnShare").onclick = shareBackup; $("#impFile").onchange = onImportFile;
   $("#impMerge").onclick = doMerge; $("#impReplace").onclick = doReplace;
   $("#themeSeg").addEventListener("click", e => { const b = e.target.closest("[data-t]"); if (b){ lsSet("mm_theme", b.dataset.t); applyTheme(); } });
@@ -1344,7 +1547,7 @@ function bind(){
     if (document.visibilityState !== "visible") return;
     const c = curMonth();
     if (c !== lastCur){ if (viewMonth === lastCur) viewMonth = c; if (fState.month === lastCur) fState.month = c; lastCur = c; }
-    postDueSubs().then(n => { if (n) toast(`Added ${plural(n, "subscription charge")} to your bill.`); render(); });
+    render(); if (driveLinked() && lsGet("mm_dirty")) syncNow({interactive: false});
   });
 }
 
@@ -1391,10 +1594,10 @@ async function init(){
   try { const [es, ms, ss, cs] = await Promise.all([getAll("expenses"), getAll("months"), getAll("subs"), getAll("cats")]); E = es; M = Object.fromEntries(ms.map(m => [m.month, m])); S = ss; CUSTOM = cs.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)); refreshCats(); }
   catch (e) { console.error(e); toast("Couldn't read your saved data. Please reload the app."); }
   await migrateLegacy();
-  const posted = await postDueSubs();
-  if (posted) setTimeout(() => toast(`Added ${plural(posted, "subscription charge")} to your bill.`), 700);
   $("#orbTag").textContent = "Card ›"; document.querySelector(".moon[data-view=home]").setAttribute("aria-current", "page");
   render();
+  if (!localEmpty()) lsSet("mm_lastCount", String(E.length + Object.keys(M).length + S.length));
+  if (driveLinked() && navigator.onLine){ loadGIS().catch(() => {}); if (lsGet("mm_dirty")) syncNow({interactive: false}); }
   if (E.length) requestPersist();
   if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("./service-worker.js").catch(e => console.warn("SW", e));
 }
